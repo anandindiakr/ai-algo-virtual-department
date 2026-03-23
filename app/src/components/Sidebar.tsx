@@ -7,7 +7,10 @@ import {
   Settings, 
   BarChart3, 
   PhoneCall,
-  Bot
+  Bot,
+  Calculator,
+  Landmark,
+  Headphones
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { cn } from '@/lib/utils';
@@ -22,6 +25,9 @@ export default function Sidebar() {
     { path: '/prompts', icon: MessageSquare, label: t('nav.prompts') },
     { path: '/twilio', icon: PhoneCall, label: t('nav.twilio') },
     { path: '/analytics', icon: BarChart3, label: t('nav.analytics') },
+    { path: '/singapore-finance', icon: Calculator, label: 'SG Finance & Tax' },
+    { path: '/smart-accounting', icon: Landmark, label: 'Smart Accounting' },
+    { path: '/voice', icon: Headphones, label: 'Voice Calls' },
     { path: '/settings', icon: Settings, label: t('nav.settings') },
   ];
 

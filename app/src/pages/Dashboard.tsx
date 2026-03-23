@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useWebSocket } from '../contexts/WebSocketContext';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Phone, Ticket, Users, TrendingUp, Activity, Clock } from 'lucide-react';
+import { Phone, Ticket, Users, TrendingUp, Activity, Clock, Bot } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 
 interface Stats {
@@ -125,6 +125,112 @@ export default function Dashboard() {
           </Card>
         ))}
       </div>
+
+      {/* AI Expert Agents Status */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Bot className="w-5 h-5" />
+            AI Expert Virtual Department Agents
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {/* Router Agent */}
+            <div className="p-4 bg-blue-500/10 rounded-lg border border-blue-500/20 hover:border-blue-500/40 transition-colors">
+              <div className="flex items-center gap-2 mb-2">
+                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+                <span className="font-medium">Router Agent</span>
+              </div>
+              <p className="text-sm text-muted-foreground mb-3">Intelligently routes calls to appropriate departments</p>
+              <div className="flex flex-wrap gap-1">
+                <span className="text-xs px-2 py-0.5 bg-blue-500/20 rounded">Intent Detection</span>
+                <span className="text-xs px-2 py-0.5 bg-blue-500/20 rounded">Multi-language</span>
+              </div>
+            </div>
+            
+            {/* Smart Accounting & CFO */}
+            <div className="p-4 bg-amber-500/10 rounded-lg border border-amber-500/20 hover:border-amber-500/40 transition-colors">
+              <div className="flex items-center gap-2 mb-2">
+                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+                <span className="font-medium">Smart Accounting & CFO</span>
+                <span className="text-xs text-amber-600 bg-amber-500/20 px-2 py-0.5 rounded-full">25+ yrs</span>
+              </div>
+              <p className="text-sm text-muted-foreground mb-3">Chartered Accountant & CFO with SFRS/IFRS expertise</p>
+              <div className="flex flex-wrap gap-1">
+                <span className="text-xs px-2 py-0.5 bg-amber-500/20 rounded">GST F5</span>
+                <span className="text-xs px-2 py-0.5 bg-amber-500/20 rounded">Financial Statements</span>
+                <span className="text-xs px-2 py-0.5 bg-amber-500/20 rounded">Tax</span>
+                <span className="text-xs px-2 py-0.5 bg-amber-500/20 rounded">Budgeting</span>
+              </div>
+            </div>
+            
+            {/* Smart HR Director */}
+            <div className="p-4 bg-pink-500/10 rounded-lg border border-pink-500/20 hover:border-pink-500/40 transition-colors">
+              <div className="flex items-center gap-2 mb-2">
+                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+                <span className="font-medium">Smart HR Director</span>
+                <span className="text-xs text-pink-600 bg-pink-500/20 px-2 py-0.5 rounded-full">20+ yrs</span>
+              </div>
+              <p className="text-sm text-muted-foreground mb-3">Senior HR Director with Singapore Employment Act expertise</p>
+              <div className="flex flex-wrap gap-1">
+                <span className="text-xs px-2 py-0.5 bg-pink-500/20 rounded">Recruitment</span>
+                <span className="text-xs px-2 py-0.5 bg-pink-500/20 rounded">Payroll</span>
+                <span className="text-xs px-2 py-0.5 bg-pink-500/20 rounded">Leave</span>
+                <span className="text-xs px-2 py-0.5 bg-pink-500/20 rounded">Performance</span>
+              </div>
+            </div>
+            
+            {/* Smart Receptionist */}
+            <div className="p-4 bg-purple-500/10 rounded-lg border border-purple-500/20 hover:border-purple-500/40 transition-colors">
+              <div className="flex items-center gap-2 mb-2">
+                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+                <span className="font-medium">Smart Receptionist</span>
+                <span className="text-xs text-purple-600 bg-purple-500/20 px-2 py-0.5 rounded-full">15+ yrs</span>
+              </div>
+              <p className="text-sm text-muted-foreground mb-3">Executive Assistant with multi-language support</p>
+              <div className="flex flex-wrap gap-1">
+                <span className="text-xs px-2 py-0.5 bg-purple-500/20 rounded">Call Routing</span>
+                <span className="text-xs px-2 py-0.5 bg-purple-500/20 rounded">Visitor Mgmt</span>
+                <span className="text-xs px-2 py-0.5 bg-purple-500/20 rounded">Calendar</span>
+                <span className="text-xs px-2 py-0.5 bg-purple-500/20 rounded">6 Languages</span>
+              </div>
+            </div>
+            
+            {/* Smart Sales Director */}
+            <div className="p-4 bg-green-500/10 rounded-lg border border-green-500/20 hover:border-green-500/40 transition-colors">
+              <div className="flex items-center gap-2 mb-2">
+                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+                <span className="font-medium">Smart Sales Director</span>
+                <span className="text-xs text-green-600 bg-green-500/20 px-2 py-0.5 rounded-full">20+ yrs</span>
+              </div>
+              <p className="text-sm text-muted-foreground mb-3">B2B Sales Expert with full pipeline management</p>
+              <div className="flex flex-wrap gap-1">
+                <span className="text-xs px-2 py-0.5 bg-green-500/20 rounded">Lead Qualification</span>
+                <span className="text-xs px-2 py-0.5 bg-green-500/20 rounded">CRM</span>
+                <span className="text-xs px-2 py-0.5 bg-green-500/20 rounded">Proposals</span>
+                <span className="text-xs px-2 py-0.5 bg-green-500/20 rounded">Forecasting</span>
+              </div>
+            </div>
+            
+            {/* Smart Customer Success */}
+            <div className="p-4 bg-teal-500/10 rounded-lg border border-teal-500/20 hover:border-teal-500/40 transition-colors">
+              <div className="flex items-center gap-2 mb-2">
+                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+                <span className="font-medium">Smart Customer Success</span>
+                <span className="text-xs text-teal-600 bg-teal-500/20 px-2 py-0.5 rounded-full">20+ yrs</span>
+              </div>
+              <p className="text-sm text-muted-foreground mb-3">Customer Success & Support Expert</p>
+              <div className="flex flex-wrap gap-1">
+                <span className="text-xs px-2 py-0.5 bg-teal-500/20 rounded">Support Tickets</span>
+                <span className="text-xs px-2 py-0.5 bg-teal-500/20 rounded">Health Scores</span>
+                <span className="text-xs px-2 py-0.5 bg-teal-500/20 rounded">Renewals</span>
+                <span className="text-xs px-2 py-0.5 bg-teal-500/20 rounded">Upsell</span>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

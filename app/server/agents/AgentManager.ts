@@ -1,7 +1,7 @@
-import { FinanceAgent } from './FinanceAgent';
-import { HRAgent } from './HRAgent';
-import { ReceptionistAgent } from './ReceptionistAgent';
-import { SalesAgent } from './SalesAgent';
+import { SmartAccountingAgent } from './SmartAccountingAgent';
+import { SmartHRAgent } from './SmartHRAgent';
+import { SmartReceptionistAgent } from './SmartReceptionistAgent';
+import { SmartSalesAgent } from './SmartSalesAgent';
 import { RouterAgent, RouteResult } from './RouterAgent';
 import { BaseAgent, AgentResponse } from './BaseAgent';
 
@@ -25,7 +25,7 @@ export class AgentManager {
     this.router = new RouterAgent();
     
     // Initialize all department agents
-    this.agents.set('finance', new FinanceAgent());
+    this.agents.set('finance', new SmartAccountingAgent());
     this.agents.set('hr', new HRAgent());
     this.agents.set('reception', new ReceptionistAgent());
     this.agents.set('sales', new SalesAgent());
@@ -112,11 +112,11 @@ export class AgentManager {
 
   private getAgentRole(department: string): string {
     const roles: Record<string, string> = {
-      finance: 'Finance & Accounts',
-      hr: 'Human Resources',
-      reception: 'Reception',
-      sales: 'Sales & Customer Care',
-      support: 'Technical Support',
+      finance: 'AI Smart Accounting & CFO (25+ years exp)',
+      hr: 'AI Smart HR Director (20+ years exp)',
+      reception: 'AI Smart Receptionist (15+ years exp)',
+      sales: 'AI Smart Sales Director (20+ years exp)',
+      support: 'AI Smart Customer Success (20+ years exp)',
     };
     return roles[department] || department;
   }
