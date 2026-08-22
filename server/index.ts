@@ -188,6 +188,26 @@ if (process.env.NODE_ENV === 'production') {
   });
 }
 
+// Surface async failures instead of silently crashing the process, so PM2
+// logs always show the real reason (and a missing Supabase table or a flaky
+// webhook call can never take the whole server down in production).
+process.on('unhandledRejection', (reason) => {
+  console.error('⚠️  Unhandled promise rejection:', reason);
+});
+
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`❌ Port ${PORT} is already in use by another process.`);
+    console.error('   Find it with:  ss -tlnp | grep ' + PORT);
+    console.error('   Then either stop that app, or change PORT in .env and update nginx proxy_pass.');
+  } else if (err.code === 'EACCES') {
+    console.error(`❌ Permission denied binding port ${PORT}. Use a port above 1024, or run as root.`);
+  } else {
+    console.error('❌ Server error:', err);
+  }
+  process.exit(1);
+});
+
 server.listen(PORT, () => {
   console.log(`🚀 AI Algo Virtual Department Server running on port ${PORT}`);
   console.log(`📞 Twilio webhook: http://localhost:${PORT}/api/twilio/voice`);
