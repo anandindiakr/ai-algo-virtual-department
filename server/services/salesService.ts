@@ -1,4 +1,16 @@
 import { v4 as uuidv4 } from 'uuid';
+import { getDatabaseService } from './database';
+import { getMeetingService } from './meetingService';
+import { sendNewLeadAlert } from './notificationService';
+
+// Pick a concrete datetime from the various arg shapes agents pass in.
+function pickDate(data: any): string | undefined {
+  if (data.scheduled_at) return data.scheduled_at;
+  if (data.date) return data.date;
+  if (Array.isArray(data.proposed_dates) && data.proposed_dates.length > 0) return data.proposed_dates[0];
+  if (typeof data.proposed_dates === 'string') return data.proposed_dates;
+  return undefined;
+}
 
 // Leads storage
 const LEADS: Map<string, any> = new Map();
@@ -109,9 +121,26 @@ export class SalesService {
       activities: [],
     };
     LEADS.set(leadId, lead);
+
+    // Also write to the shared database so the lead is visible to every
+    // department (Agent Logs, Dashboard) - one org, one source of truth.
+    const shared = await getDatabaseService().createLead({
+      name: data.name,
+      email: data.email,
+      phone: data.phone,
+      company: data.company,
+      industry: data.industry,
+      interest: data.interest,
+      status: 'new',
+    });
+
+    // Alert the org about the new lead (best effort).
+    void sendNewLeadAlert(lead);
+
     return {
       success: true,
       leadId,
+      sharedLeadId: shared.id,
       message: 'Lead created successfully',
       nextAction: 'Schedule discovery call within 24 hours',
     };
@@ -123,6 +152,7 @@ export class SalesService {
       return { success: false, message: 'Lead not found' };
     }
     Object.assign(lead, data);
+    await getDatabaseService().updateLead(leadId, data);
     return {
       success: true,
       leadId,
@@ -282,32 +312,64 @@ export class SalesService {
 
   // Meetings
   async scheduleDemo(data: any): Promise<any> {
+    const meeting = await getMeetingService().createMeeting({
+      title: `Demo: ${data.demo_type || 'product demo'}`,
+      meetingType: 'demo',
+      attendeeName: data.attendee_name,
+      attendeeEmail: data.attendee_email,
+      scheduledAt: pickDate(data),
+      durationMinutes: data.duration_minutes || 30,
+      notes: data.lead_id ? `Lead: ${data.lead_id}` : undefined,
+      createdBy: 'sales-agent',
+    });
     return {
       success: true,
-      demoId: uuidv4(),
+      demoId: meeting.id,
       leadId: data.lead_id,
       demoType: data.demo_type,
       proposedDates: data.proposed_dates,
+      scheduledAt: meeting.scheduledAt,
       duration: data.duration_minutes,
-      message: `Demo invitation sent for ${data.demo_type}. Please confirm your preferred time.`,
+      message: `Demo scheduled${meeting.attendeeEmail ? ' and confirmation email sent' : ''}.`,
     };
   }
 
   async scheduleDiscoveryCall(data: any): Promise<any> {
+    const meeting = await getMeetingService().createMeeting({
+      title: 'Discovery call',
+      meetingType: 'discovery-call',
+      attendeeName: data.attendee_name,
+      attendeeEmail: data.attendee_email,
+      scheduledAt: pickDate(data),
+      durationMinutes: data.duration_minutes || 30,
+      notes: data.lead_id ? `Lead: ${data.lead_id}` : undefined,
+      createdBy: 'sales-agent',
+    });
     return {
       success: true,
-      callId: uuidv4(),
+      callId: meeting.id,
       leadId: data.lead_id,
       proposedDates: data.proposed_dates,
+      scheduledAt: meeting.scheduledAt,
       duration: data.duration_minutes,
-      message: 'Discovery call invitation sent. Looking forward to learning about your needs.',
+      message: 'Discovery call scheduled. Confirmation email sent to the attendee.',
     };
   }
 
   async logMeeting(data: any): Promise<any> {
+    const meeting = await getMeetingService().createMeeting({
+      title: data.meeting_type || 'Meeting',
+      meetingType: 'meeting',
+      attendeeName: data.attendee_name,
+      attendeeEmail: data.attendee_email,
+      scheduledAt: data.date || pickDate(data),
+      durationMinutes: data.duration_minutes || 30,
+      notes: data.next_steps ? `Next steps: ${data.next_steps}` : data.outcomes ? `Outcome: ${data.outcomes}` : undefined,
+      createdBy: 'sales-agent',
+    });
     return {
       success: true,
-      meetingId: uuidv4(),
+      meetingId: meeting.id,
       leadId: data.lead_id,
       type: data.meeting_type,
       date: data.date,
@@ -528,15 +590,27 @@ export class SalesService {
   }
 
   async scheduleBusinessReview(data: any): Promise<any> {
+    const meeting = await getMeetingService().createMeeting({
+      title: 'Quarterly business review',
+      meetingType: 'business-review',
+      attendeeName: data.attendee_name || (Array.isArray(data.attendees) ? data.attendees[0] : data.attendees),
+      attendeeEmail: data.attendee_email,
+      scheduledAt: pickDate(data),
+      durationMinutes: data.duration_minutes || 60,
+      notes: data.customer_id ? `Customer: ${data.customer_id}` : undefined,
+      createdBy: 'sales-agent',
+    });
     return {
       success: true,
-      reviewId: uuidv4(),
+      reviewId: meeting.id,
       customerId: data.customer_id,
       proposedDates: data.proposed_dates,
+      scheduledAt: meeting.scheduledAt,
       attendees: data.attendees,
-      message: 'Quarterly business review invitation sent',
+      message: 'Quarterly business review scheduled. Confirmation email sent.',
     };
   }
+
 
   // Analytics
   async getSalesDashboard(period: string, repId?: string, product?: string): Promise<any> {
@@ -615,9 +689,15 @@ export class SalesService {
 
   // Support Handoff
   async createSupportTicket(data: any): Promise<any> {
+    const ticket = await getDatabaseService().createSupportTicket({
+      subject: data.subject || data.issue_type || 'Support request',
+      description: data.description || data.issue_description || '',
+      priority: data.priority || 'medium',
+      customer_email: data.customer_email || data.customer_id,
+    });
     return {
       success: true,
-      ticketId: uuidv4(),
+      ticketId: ticket.id,
       customerId: data.customer_id,
       issueType: data.issue_type,
       priority: data.priority,

@@ -1,7 +1,11 @@
 import { v4 as uuidv4 } from 'uuid';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { getSupabaseClient, isSupabaseConfigured } from './supabase';
 
-// Mock database for demo purposes
-// In production, replace with Supabase/Airtable integration
+// In-memory database for demo/offline use.
+// When Supabase is configured (SUPABASE_URL + service-role/anon key),
+// getDatabaseService() returns the SupabaseDatabaseService subclass so every
+// org-wide record (calls, tickets, leads, messages, HR ops) persists.
 
 export interface CallLog {
   id: string;
@@ -535,4 +539,348 @@ export class DatabaseService {
       callsToday: calls.filter(c => c.startTime.toDateString() === new Date().toDateString()).length,
     };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Supabase-backed implementation.
+//
+// Extends the in-memory service so the full interface is available, but
+// overrides the persistence-critical operations to read/write Supabase. The
+// inherited methods (synthetic data like pricing/payslips) remain as-is.
+// ---------------------------------------------------------------------------
+
+export class SupabaseDatabaseService extends DatabaseService {
+  private sb: SupabaseClient;
+
+  constructor() {
+    super();
+    this.sb = getSupabaseClient();
+  }
+
+  // --- Call logs -----------------------------------------------------------
+
+  private rowToCallLog(row: any): CallLog {
+    return {
+      id: row.id,
+      callSid: row.call_sid || '',
+      from: row.caller || '',
+      to: row.recipient || '',
+      department: row.department || 'reception',
+      status: row.status || 'incoming',
+      startTime: row.start_time ? new Date(row.start_time) : new Date(),
+      endTime: row.end_time ? new Date(row.end_time) : undefined,
+      duration: row.duration,
+      transcript: row.transcript || [],
+      language: row.language || 'en',
+      actions: row.actions || [],
+      notes: row.notes,
+    };
+  }
+
+  private callLogRow(data: Partial<CallLog>): Record<string, any> {
+    return {
+      call_sid: data.callSid,
+      caller: data.from,
+      recipient: data.to,
+      department: data.department,
+      status: data.status,
+      start_time: data.startTime ? data.startTime.toISOString() : undefined,
+      end_time: data.endTime ? data.endTime.toISOString() : undefined,
+      duration: data.duration,
+      transcript: data.transcript || [],
+      language: data.language,
+      actions: data.actions || [],
+      notes: data.notes,
+    };
+  }
+
+  async createCallLog(data: Partial<CallLog>): Promise<CallLog> {
+    const { data: rows, error } = await this.sb
+      .from('call_logs')
+      .insert(this.callLogRow(data))
+      .select();
+    if (error) throw new Error(`Supabase createCallLog: ${error.message}`);
+    return this.rowToCallLog(rows[0]);
+  }
+
+  async updateCallLog(id: string, data: Partial<CallLog>): Promise<CallLog | null> {
+    const { data: rows, error } = await this.sb
+      .from('call_logs')
+      .update(this.callLogRow(data))
+      .eq('id', id)
+      .select();
+    if (error) throw new Error(`Supabase updateCallLog: ${error.message}`);
+    return rows[0] ? this.rowToCallLog(rows[0]) : null;
+  }
+
+  async getCallLogBySid(callSid: string): Promise<CallLog | undefined> {
+    const { data: rows, error } = await this.sb
+      .from('call_logs')
+      .select('*')
+      .eq('call_sid', callSid)
+      .limit(1);
+    if (error) throw new Error(`Supabase getCallLogBySid: ${error.message}`);
+    return rows[0] ? this.rowToCallLog(rows[0]) : undefined;
+  }
+
+  async getCallLogs(limit: number = 100, offset: number = 0): Promise<CallLog[]> {
+    const { data: rows, error } = await this.sb
+      .from('call_logs')
+      .select('*')
+      .order('start_time', { ascending: false })
+      .range(offset, offset + limit - 1);
+    if (error) throw new Error(`Supabase getCallLogs: ${error.message}`);
+    return (rows || []).map((r) => this.rowToCallLog(r));
+  }
+
+  async getActiveCalls(): Promise<CallLog[]> {
+    const { data: rows, error } = await this.sb
+      .from('call_logs')
+      .select('*')
+      .in('status', ['active', 'incoming'])
+      .order('start_time', { ascending: false });
+    if (error) throw new Error(`Supabase getActiveCalls: ${error.message}`);
+    return (rows || []).map((r) => this.rowToCallLog(r));
+  }
+
+  // --- Tickets -------------------------------------------------------------
+
+  private rowToTicket(row: any): Ticket {
+    return {
+      id: row.id,
+      title: row.title || '',
+      department: row.department || 'general',
+      description: row.description || '',
+      priority: row.priority || 'medium',
+      status: row.status || 'open',
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
+      assignedTo: row.assigned_to,
+      customerEmail: row.customer_email,
+    };
+  }
+
+  private ticketRow(data: Partial<Ticket>): Record<string, any> {
+    return {
+      title: data.title,
+      department: data.department,
+      description: data.description,
+      priority: data.priority,
+      status: data.status,
+      assigned_to: data.assignedTo,
+      customer_email: data.customerEmail,
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  async createTicket(data: Partial<Ticket>): Promise<Ticket> {
+    const { data: rows, error } = await this.sb
+      .from('tickets')
+      .insert(this.ticketRow(data))
+      .select();
+    if (error) throw new Error(`Supabase createTicket: ${error.message}`);
+    return this.rowToTicket(rows[0]);
+  }
+
+  async getTickets(department?: string): Promise<Ticket[]> {
+    let query = this.sb.from('tickets').select('*');
+    if (department) query = query.eq('department', department);
+    const { data: rows, error } = await query.order('created_at', { ascending: false });
+    if (error) throw new Error(`Supabase getTickets: ${error.message}`);
+    return (rows || []).map((r) => this.rowToTicket(r));
+  }
+
+  async updateTicket(id: string, data: Partial<Ticket>): Promise<Ticket | null> {
+    const { data: rows, error } = await this.sb
+      .from('tickets')
+      .update(this.ticketRow(data))
+      .eq('id', id)
+      .select();
+    if (error) throw new Error(`Supabase updateTicket: ${error.message}`);
+    return rows[0] ? this.rowToTicket(rows[0]) : null;
+  }
+
+  // --- Leads ---------------------------------------------------------------
+
+  private rowToLead(row: any): Lead {
+    return {
+      id: row.id,
+      name: row.name || '',
+      email: row.email || '',
+      phone: row.phone,
+      company: row.company,
+      industry: row.industry,
+      interest: row.interest,
+      status: row.status || 'new',
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
+    };
+  }
+
+  private leadRow(data: Partial<Lead>): Record<string, any> {
+    return {
+      name: data.name,
+      email: data.email,
+      phone: data.phone,
+      company: data.company,
+      industry: data.industry,
+      interest: data.interest,
+      status: data.status,
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  async createLead(data: Partial<Lead>): Promise<Lead> {
+    const { data: rows, error } = await this.sb
+      .from('leads')
+      .insert(this.leadRow(data))
+      .select();
+    if (error) throw new Error(`Supabase createLead: ${error.message}`);
+    return this.rowToLead(rows[0]);
+  }
+
+  async getLeads(): Promise<Lead[]> {
+    const { data: rows, error } = await this.sb
+      .from('leads')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(`Supabase getLeads: ${error.message}`);
+    return (rows || []).map((r) => this.rowToLead(r));
+  }
+
+  async updateLead(id: string, data: Partial<Lead>): Promise<Lead | null> {
+    const { data: rows, error } = await this.sb
+      .from('leads')
+      .update(this.leadRow(data))
+      .eq('id', id)
+      .select();
+    if (error) throw new Error(`Supabase updateLead: ${error.message}`);
+    return rows[0] ? this.rowToLead(rows[0]) : null;
+  }
+
+  // --- Freeform payload records --------------------------------------------
+
+  private async insertPayload(table: string, kind: string | null, data: any): Promise<any> {
+    const row: Record<string, any> = kind
+      ? { kind, payload: data }
+      : { payload: data };
+    const { data: rows, error } = await this.sb
+      .from(table)
+      .insert(row)
+      .select();
+    if (error) throw new Error(`Supabase insert ${table}: ${error.message}`);
+    return rows[0];
+  }
+
+  async createReceptionMessage(data: any): Promise<any> {
+    const row = await this.insertPayload('messages', 'message', data);
+    return {
+      id: row.id,
+      status: 'recorded',
+      message: 'Your message has been recorded. We will get back to you soon.',
+      created_at: row.created_at,
+    };
+  }
+
+  async createReceptionLog(data: any): Promise<any> {
+    const row = await this.insertPayload('messages', 'reception_log', data);
+    return {
+      id: row.id,
+      logged_at: row.created_at,
+      ...data,
+    };
+  }
+
+  async createTask(data: any): Promise<any> {
+    const row = await this.insertPayload('tasks', null, data);
+    return {
+      id: row.id,
+      status: 'created',
+      created_at: row.created_at,
+      ...data,
+    };
+  }
+
+  async applyLeave(data: any): Promise<any> {
+    const row = await this.insertPayload('leave_applications', null, data);
+    return {
+      id: row.id,
+      status: 'pending_approval',
+      applied_at: row.created_at,
+      ...data,
+    };
+  }
+
+  async submitReimbursement(data: any): Promise<any> {
+    const row = await this.insertPayload('reimbursements', null, data);
+    return {
+      id: row.id,
+      status: 'submitted',
+      submitted_at: row.created_at,
+      ...data,
+    };
+  }
+
+  async scheduleInterview(data: any): Promise<any> {
+    const row = await this.insertPayload('interviews', null, data);
+    return {
+      id: row.id,
+      status: 'scheduled',
+      scheduled_at: row.created_at,
+      ...data,
+    };
+  }
+
+  async captureCandidateInfo(data: any): Promise<any> {
+    const row = await this.insertPayload('candidates', null, data);
+    return {
+      id: row.id,
+      status: 'captured',
+      captured_at: row.created_at,
+      ...data,
+    };
+  }
+
+  // --- Stats ---------------------------------------------------------------
+
+  private async countRows(table: string, filter?: { column: string; value: any }): Promise<number> {
+    let query = this.sb.from(table).select('id', { count: 'exact', head: true });
+    if (filter) query = query.eq(filter.column, filter.value);
+    const { count, error } = await query;
+    if (error) throw new Error(`Supabase count ${table}: ${error.message}`);
+    return count || 0;
+  }
+
+  async getStats(): Promise<any> {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const { data: recent, error } = await this.sb
+      .from('call_logs')
+      .select('id, start_time, status')
+      .gte('start_time', today.toISOString());
+    if (error) throw new Error(`Supabase getStats: ${error.message}`);
+
+    return {
+      totalCalls: await this.countRows('call_logs'),
+      activeCalls: await this.countRows('call_logs', { column: 'status', value: 'active' }),
+      totalTickets: await this.countRows('tickets'),
+      openTickets: await this.countRows('tickets', { column: 'status', value: 'open' }),
+      totalLeads: await this.countRows('leads'),
+      newLeads: await this.countRows('leads', { column: 'status', value: 'new' }),
+      callsToday: (recent || []).length,
+    };
+  }
+}
+
+// Singleton instance - all agents/services share ONE store so data created by
+// one department (lead, ticket, invoice) is visible to every other department.
+let databaseService: DatabaseService | null = null;
+
+export function getDatabaseService(): DatabaseService {
+  if (!databaseService) {
+    databaseService = isSupabaseConfigured()
+      ? new SupabaseDatabaseService()
+      : new DatabaseService();
+  }
+  return databaseService;
 }

@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { getDatabaseService } from './database';
 
 // Visitor log
 const VISITOR_LOG: any[] = [];
@@ -174,13 +175,7 @@ export class ReceptionService {
 
   async takeMessage(data: any): Promise<any> {
     const messageId = uuidv4();
-    const message = {
-      id: messageId,
-      ...data,
-      receivedAt: new Date().toISOString(),
-      status: 'pending',
-    };
-    // Store message
+    await getDatabaseService().createReceptionMessage(data);
     return {
       success: true,
       messageId,
@@ -474,6 +469,7 @@ export class ReceptionService {
       loggedAt: new Date().toISOString(),
     };
     RECEPTION_ACTIVITIES.push(activity);
+    await getDatabaseService().createReceptionLog(data);
     return {
       success: true,
       activityId,

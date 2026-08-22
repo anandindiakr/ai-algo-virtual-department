@@ -3,14 +3,24 @@ import { ElevenLabsClient } from 'elevenlabs';
 import { createClient, LiveTranscriptionEvents } from '@deepgram/sdk';
 import { WebSocket } from 'ws';
 import { getAgentManager } from '../agents/AgentManager';
+import { getDatabaseService } from './database';
+import { getCallMonitorService } from './callMonitor';
 import { getReceptionService } from './receptionService';
+import { getHRService } from './hrService';
+import { getSalesService } from './salesService';
+import { getAccountingService } from './accountingService';
 
 // Initialize clients
 const elevenLabs = new ElevenLabsClient({
   apiKey: process.env.ELEVENLABS_API_KEY || '',
 });
 
-const deepgram = createClient(process.env.DEEPGRAM_API_KEY || '');
+// Deepgram client is created lazily so the server can boot without a key;
+// live transcription simply won't be available until DEEPGRAM_API_KEY is set.
+function getDeepgramClient(): any {
+  if (!process.env.DEEPGRAM_API_KEY) return null;
+  return createClient(process.env.DEEPGRAM_API_KEY);
+}
 
 // Voice configuration for different languages
 const VOICE_CONFIGS: Record<string, { voiceId: string; language: string; name: string }> = {
@@ -135,8 +145,15 @@ export class VoiceService {
     }
   }
 
-  // Process caller speech and get AI response
-  async processSpeech(callSid: string, speechText: string): Promise<{ response: string; action?: string; routeTo?: string }> {
+  // Process caller speech and get AI response. When `department` is provided
+  // the conversation stays with that department's agent (no re-routing), so a
+  // caller already talking to Sales stays with Sales instead of being
+  // re-classified by the router on every turn.
+  async processSpeech(
+    callSid: string,
+    speechText: string,
+    department?: string
+  ): Promise<{ response: string; action?: string; routeTo?: string }> {
     const session = activeSessions.get(callSid);
     if (!session) {
       throw new Error('Call session not found');
@@ -169,8 +186,9 @@ export class VoiceService {
 
       // Get AI response using Receptionist Agent
       const agentManager = getAgentManager();
-      const receptionService = getReceptionService();
       
+      // Every department agent is given access to the same shared services so
+      // a lead captured here is the same lead Finance/HR see in the dashboard.
       const context = {
         sessionId: callSid,
         callSid,
@@ -178,10 +196,17 @@ export class VoiceService {
         language: session.language,
         isVoiceCall: true,
         conversationHistory: session.conversationHistory,
-        receptionService,
+        dbService: getDatabaseService(),
+        callMonitor: getCallMonitorService(),
+        receptionService: getReceptionService(),
+        hrService: getHRService(),
+        salesService: getSalesService(),
+        accountingService: getAccountingService(),
       };
 
-      const result = await agentManager.routeAndProcess(speechText, context);
+      const result: any = department
+        ? await agentManager.processWithAgent(department as any, speechText, context)
+        : await agentManager.routeAndProcess(speechText, context);
 
       // Add AI response to history
       session.conversationHistory.push({
@@ -205,27 +230,35 @@ export class VoiceService {
 
       return {
         response: result.response,
-        action: result.route?.action,
-        routeTo: result.route?.department,
+        action: result.route?.department,
+        // Only report a transfer target when the router just routed (i.e. the
+        // call is not already inside a department conversation).
+        routeTo: department ? undefined : result.route?.department,
       };
     } catch (error) {
       console.error('Error processing speech:', error);
       session.isProcessing = false;
       
       return {
-        response: "I apologize, but I'm having trouble understanding. Could you please repeat that?",
+        response: this.getFallbackResponse(session.language),
       };
     }
   }
 
   // Detect language from text
   async detectLanguage(text: string): Promise<string> {
-    // Simple language detection based on character patterns
+    // Simple language detection based on character patterns + common words.
+    // NOTE: Twilio <Gather> already transcribes in the caller's language when
+    // configured; this runs on the resulting text to pick the reply voice.
     if (/[\u4e00-\u9fa5]/.test(text)) return 'zh';
     if (/[\u0b80-\u0bff]/.test(text)) return 'ta';
     if (/[\u0900-\u097f]/.test(text)) return 'hi';
     
-    // Default to English for now - could use Deepgram's language detection
+    // Malay/Indonesian use Latin script - detect via common stopwords.
+    const idMsWords = /\b(dan|yang|untuk|dengan|dari|saya|kamu|terima kasih|bagaimana|boleh|sila|kepada|tidak)\b/i;
+    if (idMsWords.test(text)) return 'ms';
+    
+    // Default to English
     return 'en';
   }
 
@@ -239,6 +272,12 @@ export class VoiceService {
     }
 
     console.log(`🎙️ Stream connected for call: ${callSid}`);
+
+    const deepgram = getDeepgramClient();
+    if (!deepgram) {
+      console.warn('Deepgram API key not set - live transcription disabled');
+      return;
+    }
 
     // Create Deepgram live transcription
     const connection = deepgram.listen.live({
@@ -254,7 +293,7 @@ export class VoiceService {
     session.deepgramConnection = connection;
 
     // Handle transcription results
-    connection.on(LiveTranscriptionEvents.Transcript, async (data) => {
+    connection.on(LiveTranscriptionEvents.Transcript, async (data: any) => {
       const transcript = data.channel.alternatives[0].transcript;
       const isFinal = data.is_final;
 
@@ -276,7 +315,7 @@ export class VoiceService {
       console.log('Utterance ended');
     });
 
-    connection.on(LiveTranscriptionEvents.Error, (error) => {
+    connection.on(LiveTranscriptionEvents.Error, (error: any) => {
       console.error('Deepgram error:', error);
     });
 
@@ -288,7 +327,7 @@ export class VoiceService {
         if (msg.event === 'media') {
           // Forward audio to Deepgram
           const audio = Buffer.from(msg.media.payload, 'base64');
-          connection.send(audio);
+          (connection.send as any)(audio);
         } else if (msg.event === 'start') {
           session.streamSid = msg.streamSid;
           console.log(`Stream started: ${msg.streamSid}`);
@@ -359,6 +398,29 @@ export class VoiceService {
     };
     
     return responses[language] || responses.en;
+  }
+
+  // Greeting used when handing a caller to a department's AI agent (used when
+  // no physical department number is configured).
+  getDepartmentGreeting(department: string, language: string = 'en'): string {
+    const greetings: Record<string, Record<string, string>> = {
+      en: {
+        sales: "You're now speaking with our Sales & Customer Care team. How can I help you today?",
+        support: "You're now speaking with our Customer Support team. How can I help you today?",
+        finance: "You're now speaking with our Finance & Accounts team. How can I help you today?",
+        hr: "You're now speaking with our HR team. How can I help you today?",
+        reception: "Welcome back to AI Algo reception. How can I help you?",
+      },
+      zh: {
+        sales: "您现在正在与我们的销售与客户服务团队通话。今天有什么可以帮您？",
+        support: "您现在正在与我们的客户支持团队通话。今天有什么可以帮您？",
+        finance: "您现在正在与我们的财务与会计团队通话。今天有什么可以帮您？",
+        hr: "您现在正在与人力资源团队通话。今天有什么可以帮您？",
+        reception: "欢迎回到AI Algo前台。有什么可以帮您？",
+      },
+    };
+    const lang = greetings[language] || greetings.en;
+    return lang[department] || lang.reception;
   }
 
   // Get transfer message

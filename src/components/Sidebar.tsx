@@ -10,7 +10,8 @@ import {
   Bot,
   Calculator,
   Landmark,
-  Headphones
+  Headphones,
+  Building
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { cn } from '@/lib/utils';
@@ -28,6 +29,7 @@ export default function Sidebar() {
     { path: '/singapore-finance', icon: Calculator, label: 'SG Finance & Tax' },
     { path: '/smart-accounting', icon: Landmark, label: 'Smart Accounting' },
     { path: '/voice', icon: Headphones, label: 'Voice Calls' },
+    { path: '/departments', icon: Building, label: 'Department Hub' },
     { path: '/settings', icon: Settings, label: t('nav.settings') },
   ];
 

@@ -24,12 +24,13 @@ export class AgentManager {
     this.agents = new Map();
     this.router = new RouterAgent();
     
-    // Initialize all department agents
+    // Initialize all department agents (Smart variants share the same
+    // singleton services, so records they create are visible org-wide)
     this.agents.set('finance', new SmartAccountingAgent());
-    this.agents.set('hr', new HRAgent());
-    this.agents.set('reception', new ReceptionistAgent());
-    this.agents.set('sales', new SalesAgent());
-    this.agents.set('support', new SalesAgent()); // Support uses same agent as sales
+    this.agents.set('hr', new SmartHRAgent());
+    this.agents.set('reception', new SmartReceptionistAgent());
+    this.agents.set('sales', new SmartSalesAgent());
+    this.agents.set('support', new SmartSalesAgent()); // Support uses same agent as sales
   }
 
   async routeAndProcess(
@@ -47,8 +48,14 @@ export class AgentManager {
         // Update context with routed department
         context.language = routeResult.route.language;
         
+        // Share the router's understanding with the receiving department so
+        // the departments work as one org instead of starting from scratch.
+        const routingContext = routeResult.route.summary && routeResult.route.summary !== 'General inquiry'
+          ? `[Context passed from reception: the caller's request was summarized as "${routeResult.route.summary}". Address it directly.]\n`
+          : '';
+        
         // Process with the appropriate agent
-        const agentResponse = await agent.handleIntent(message, context);
+        const agentResponse = await agent.handleIntent(routingContext + message, context);
         
         return {
           ...agentResponse,
@@ -100,6 +107,35 @@ export class AgentManager {
 
   getAgent(department: Department): BaseAgent | undefined {
     return this.agents.get(department);
+  }
+
+  /**
+   * Apply a custom system prompt to a department agent. Applied live so
+   * Prompt Editor changes take effect immediately, even mid-conversation
+   * (new conversations pick up the prompt when their history starts).
+   */
+  setSystemPrompt(department: Department, systemPrompt: string | null): void {
+    const agent = this.agents.get(department);
+    if (agent) {
+      agent.setSystemPrompt(systemPrompt);
+      // Support shares the Sales agent, so it inherits the same prompt.
+      if (department === 'sales') {
+        const support = this.agents.get('support');
+        if (support) support.setSystemPrompt(systemPrompt);
+      }
+    }
+  }
+
+  /** The system prompt currently in use for a department. */
+  getSystemPrompt(department: Department): string | null {
+    const agent = this.agents.get(department);
+    return agent ? agent.getEffectiveSystemPrompt() : null;
+  }
+
+  /** The built-in system prompt for a department (before any customization). */
+  getDefaultSystemPrompt(department: Department): string | null {
+    const agent = this.agents.get(department);
+    return agent ? agent.getDefaultSystemPrompt() : null;
   }
 
   getAllAgents(): Array<{ department: string; name: string; role: string }> {

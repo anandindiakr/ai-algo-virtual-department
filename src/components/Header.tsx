@@ -1,14 +1,17 @@
 import { useTheme } from '../contexts/ThemeContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useWebSocket } from '../contexts/WebSocketContext';
+import { useAuth } from '../contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Moon, Sun, Globe, Bell } from 'lucide-react';
+import { Moon, Sun, Globe, Bell, LogOut, User } from 'lucide-react';
 
 const languages = [
   { code: 'en', label: 'English', flag: '🇺🇸' },
@@ -23,6 +26,7 @@ export default function Header() {
   const { setTheme, resolvedTheme } = useTheme();
   const { language, setLanguage } = useLanguage();
   const { connected, activeCalls } = useWebSocket();
+  const { user, logout } = useAuth();
 
   return (
     <header className="h-16 border-b border-border bg-card flex items-center justify-between px-6">
@@ -103,6 +107,26 @@ export default function Header() {
           <Bell className="w-5 h-5" />
           <span className="absolute top-1 right-1 w-2 h-2 bg-primary rounded-full" />
         </Button>
+
+        {/* User menu */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" className="gap-2">
+              <span className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center">
+                <User className="w-4 h-4 text-primary" />
+              </span>
+              <span className="text-sm font-medium max-w-24 truncate">{user || 'Admin'}</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuLabel>Signed in as {user}</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={logout} className="text-destructive">
+              <LogOut className="w-4 h-4 mr-2" />
+              Sign out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </header>
   );

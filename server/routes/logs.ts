@@ -30,7 +30,7 @@ router.get('/calls/:id', async (req, res) => {
   
   try {
     const logs = await dbService.getCallLogs(1000, 0);
-    const log = logs.find(l => l.id === id || l.callSid === id);
+    const log = logs.find((l: any) => l.id === id || l.callSid === id);
     
     if (!log) {
       return res.status(404).json({ error: 'Call log not found' });

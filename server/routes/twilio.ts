@@ -1,27 +1,79 @@
 import express from 'express';
-import { Twilio } from 'twilio';
+import twilio from 'twilio';
 import { getAgentManager } from '../agents/AgentManager';
 import { getVoiceService } from '../services/voiceService';
 import { getReceptionService } from '../services/receptionService';
-import { ElevenLabsClient } from 'elevenlabs';
+import { getHRService } from '../services/hrService';
+import { getSalesService } from '../services/salesService';
+import { getAccountingService } from '../services/accountingService';
+import { getPromptService } from '../services/promptService';
+import { sendMissedCallAlert } from '../services/notificationService';
 
 const router = express.Router();
 
 // Initialize clients
-const twilioClient = new Twilio(
+const twilioClient = twilio(
   process.env.TWILIO_ACCOUNT_SID || '',
   process.env.TWILIO_AUTH_TOKEN || ''
 );
 
-const elevenLabs = new ElevenLabsClient({
-  apiKey: process.env.ELEVENLABS_API_KEY || '',
-});
-
 const agentManager = getAgentManager();
 const voiceService = getVoiceService();
 
-// Cache for generated audio (to avoid regenerating same responses)
-const audioCache = new Map<string, Buffer>();
+// Polly voice + language mapping per supported locale.
+// Used for <Gather> speech recognition and <Say> text-to-speech so
+// callers get recognized and answered in the language they actually speak.
+const POLLY_VOICES: Record<string, { voice: any; language: any }> = {
+  en: { voice: 'Polly.Joanna', language: 'en-US' },
+  zh: { voice: 'Polly.Zhiyu', language: 'cmn-CN' },
+  ta: { voice: 'Polly.Aditi', language: 'ta-IN' },
+  hi: { voice: 'Polly.Aditi', language: 'hi-IN' },
+  id: { voice: 'Polly.Gadis', language: 'id-ID' },
+  ms: { voice: 'Polly.Gadis', language: 'ms-MY' },
+};
+
+function getPollyVoice(language?: string) {
+  return POLLY_VOICES[language || 'en'] || POLLY_VOICES.en;
+}
+
+// Keypad menu: 1=Sales 2=Support 3=Finance 4=HR 0=Reception.
+const DTMF_MENU: Record<string, string> = {
+  '1': 'sales',
+  '2': 'support',
+  '3': 'finance',
+  '4': 'hr',
+  '0': 'reception',
+};
+
+// Hand a caller to a department: dial the real number when one is configured,
+// otherwise continue the conversation with that department's AI agent so the
+// call never dead-ends.
+function routeToDepartment(twiml: any, department: string, language: string) {
+  const voice = getPollyVoice(language);
+  const targetNumber = getDepartmentNumber(department);
+  if (targetNumber) {
+    twiml.say(
+      { voice: voice.voice, language: voice.language },
+      voiceService.getTransferMessage(department, language)
+    );
+    twiml.play(voiceService.getHoldMusicUrl());
+    twiml.dial(targetNumber);
+    return;
+  }
+  const greeting = voiceService.getDepartmentGreeting(department, language);
+  const gather = twiml.gather({
+    input: ['speech', 'dtmf'],
+    numDigits: 1,
+    language: voice.language,
+    speechTimeout: 'auto',
+    speechModel: 'phone_call',
+    enhanced: true,
+    multiLanguage: true,
+    action: `/api/twilio/process-speech?dept=${department}`,
+    method: 'POST',
+  } as any);
+  gather.say({ voice: voice.voice, language: voice.language }, greeting);
+}
 
 // ============================================
 // VOICE WEBHOOKS
@@ -51,24 +103,33 @@ router.post('/voice', async (req, res) => {
     });
 
     // Create TwiML response
-    const twiml = new Twilio.twiml.VoiceResponse();
+    const twiml = new twilio.twiml.VoiceResponse();
     
-    // Professional greeting with gather
+    // Professional greeting with gather. multiLanguage lets Twilio recognise
+    // English/Mandarin/Tamil/Hindi/Indonesian/Malay on the FIRST utterance
+    // (instead of assuming en-US), and DTMF gives callers a keypad fallback
+    // when speech recognition is uncertain or the line is noisy.
     const gather = twiml.gather({
-      input: 'speech',
+      input: ['speech', 'dtmf'],
+      numDigits: 1,
       language: 'en-US',
       speechTimeout: 'auto',
       speechModel: 'phone_call',
       enhanced: true,
+      multiLanguage: true,
       action: '/api/twilio/process-speech',
       method: 'POST',
       hints: 'sales, support, finance, HR, reception, AI Receptionist, AI Note Taker, EchoGate, demo, pricing, help',
-    });
+    } as any);
 
-    // Use Polly for initial greeting (faster than ElevenLabs for first response)
+    // Use Polly for initial greeting (faster than ElevenLabs for first response).
+    // A custom receptionist greeting set in the Prompt Editor overrides the default.
+    const customGreeting = getPromptService().getCustomGreeting('reception');
+    const initialGreeting = customGreeting ||
+      "Thank you for calling AI Algo, your AI-powered virtual department. I'm your AI receptionist. How may I assist you today? You can ask about our products, request a demo, or say Sales, Support, Finance, or HR to speak with a specific department.";
     gather.say(
       { voice: 'Polly.Joanna', language: 'en-US' },
-      "Thank you for calling AI Algo, your AI-powered virtual department. I'm your AI receptionist. How may I assist you today? You can ask about our products, request a demo, or say Sales, Support, Finance, or HR to speak with a specific department."
+      initialGreeting
     );
 
     // Fallback if no input
@@ -83,7 +144,7 @@ router.post('/voice', async (req, res) => {
   } catch (error) {
     console.error('Error handling incoming call:', error);
     
-    const twiml = new Twilio.twiml.VoiceResponse();
+    const twiml = new twilio.twiml.VoiceResponse();
     twiml.say(
       { voice: 'Polly.Joanna', language: 'en-US' },
       "I'm sorry, we're experiencing technical difficulties. Please try again later."
@@ -95,150 +156,170 @@ router.post('/voice', async (req, res) => {
   }
 });
 
-// Process speech input with AI response
+// Process speech + keypad (DTMF) input with AI response.
+// `?dept=X` on the action URL means the call is already inside department X's
+// conversation, so every turn goes straight to that agent (sticky routing)
+// instead of re-running the router.
 router.post('/process-speech', async (req, res) => {
-  const { CallSid, From, To, SpeechResult, Confidence } = req.body;
+  const { CallSid, From, To, SpeechResult, Confidence, Digits } = req.body;
+  const activeDept = String((req.query as any).dept || '');
   
-  console.log(`🎤 Speech from ${CallSid}: "${SpeechResult}" (confidence: ${Confidence})`);
+  console.log(`🎤 Input from ${CallSid}: speech="${SpeechResult || ''}" digits="${Digits || ''}" dept="${activeDept}"`);
 
-  const twiml = new Twilio.twiml.VoiceResponse();
+  const twiml = new twilio.twiml.VoiceResponse();
   const callMonitor = req.app.locals.callMonitor;
 
-  // Check for hangup or empty speech
+  // --- Keypad fast-path: caller pressed 1/2/3/4/0 --------------------------
+  if (Digits) {
+    const department = DTMF_MENU[Digits];
+    if (!department) {
+      const gather = twiml.gather({
+        input: ['speech', 'dtmf'],
+        numDigits: 1,
+        language: 'en-US',
+        speechTimeout: 'auto',
+        speechModel: 'phone_call',
+        enhanced: true,
+        multiLanguage: true,
+        action: '/api/twilio/process-speech',
+        method: 'POST',
+      } as any);
+      gather.say(
+        { voice: 'Polly.Joanna', language: 'en-US' },
+        "That's not a valid option. For Sales press 1, Support 2, Finance 3, HR 4, or press 0 for reception."
+      );
+      res.type('text/xml');
+      res.send(twiml.toString());
+      return;
+    }
+    if (department === 'reception') {
+      twiml.redirect('/api/twilio/voice');
+    } else {
+      callMonitor.updateCallDepartment(CallSid, department);
+      routeToDepartment(twiml, department, 'en');
+    }
+    res.type('text/xml');
+    res.send(twiml.toString());
+    return;
+  }
+
+  // --- Empty speech: re-prompt (keeps the active department if any) --------
   if (!SpeechResult || SpeechResult.trim().length === 0) {
+    const session = voiceService.getSession(CallSid);
+    const language = session?.language || 'en';
+    const voice = getPollyVoice(language);
     const gather = twiml.gather({
-      input: 'speech',
-      language: 'en-US',
+      input: ['speech', 'dtmf'],
+      numDigits: 1,
+      language: voice.language,
       speechTimeout: 'auto',
       speechModel: 'phone_call',
       enhanced: true,
-      action: '/api/twilio/process-speech',
+      multiLanguage: true,
+      action: activeDept ? `/api/twilio/process-speech?dept=${activeDept}` : '/api/twilio/process-speech',
       method: 'POST',
-    });
-    
+    } as any);
     gather.say(
-      { voice: 'Polly.Joanna', language: 'en-US' },
-      "I didn't catch that. Could you please speak again?"
+      { voice: voice.voice, language: voice.language },
+      "I didn't catch that. Could you please speak again, or press 1 for Sales, 2 for Support, 3 for Finance, 4 for HR?"
     );
-    
     res.type('text/xml');
     res.send(twiml.toString());
     return;
   }
 
   try {
-    // Process speech with AI
-    const result = await voiceService.processSpeech(CallSid, SpeechResult);
+    // Process speech with AI. Inside a department conversation (activeDept)
+    // the turn goes straight to that agent; otherwise the router classifies.
+    const result = await voiceService.processSpeech(CallSid, SpeechResult, activeDept || undefined);
+    
+    // Resolve the caller's language AFTER detection so the reply is spoken
+    // and recognized in the language the caller actually used.
+    const session = voiceService.getSession(CallSid);
+    const language = session?.language || 'en';
+    const voice = getPollyVoice(language);
     
     // Update call monitor
     callMonitor.addTranscriptSegment(CallSid, 'caller', SpeechResult);
     callMonitor.addTranscriptSegment(CallSid, 'ai', result.response);
 
-    // Check if we need to transfer
-    if (result.routeTo && result.routeTo !== 'reception') {
-      // Transfer to department
-      const transferMessage = voiceService.getTransferMessage(result.routeTo, 'en');
-      
-      twiml.say(
-        { voice: 'Polly.Joanna', language: 'en-US' },
-        transferMessage
-      );
-      
-      // Play hold music
-      twiml.play(voiceService.getHoldMusicUrl());
-      
-      // Dial the department
-      const departmentNumbers: Record<string, string> = {
-        sales: process.env.TWILIO_SALES_NUMBER || '',
-        support: process.env.TWILIO_SUPPORT_NUMBER || '',
-        finance: process.env.TWILIO_FINANCE_NUMBER || '',
-        hr: process.env.TWILIO_HR_NUMBER || '',
-      };
-      
-      const targetNumber = departmentNumbers[result.routeTo];
+    // Router requested a transfer (only when not already in a department).
+    if (!activeDept && result.routeTo && result.routeTo !== 'reception') {
+      callMonitor.updateCallDepartment(CallSid, result.routeTo);
+      const transferMessage = voiceService.getTransferMessage(result.routeTo, language);
+      const targetNumber = getDepartmentNumber(result.routeTo);
       if (targetNumber) {
+        // Real line configured → announce + hold music + dial.
+        twiml.say({ voice: voice.voice, language: voice.language }, transferMessage);
+        twiml.play(voiceService.getHoldMusicUrl());
         twiml.dial(targetNumber);
       } else {
-        // If no direct number, continue with AI
-        twiml.say(
-          { voice: 'Polly.Joanna', language: 'en-US' },
-          "I'm unable to transfer at the moment, but I can help you directly."
+        // No direct line → continue with that department's AI agent so the
+        // call keeps working instead of ending.
+        const greeting = voiceService.getDepartmentGreeting(result.routeTo, language);
+        const gather = twiml.gather({
+          input: ['speech', 'dtmf'],
+          numDigits: 1,
+          language: voice.language,
+          speechTimeout: 'auto',
+          speechModel: 'phone_call',
+          enhanced: true,
+          multiLanguage: true,
+          action: `/api/twilio/process-speech?dept=${result.routeTo}`,
+          method: 'POST',
+          hints: 'yes, no, goodbye, help',
+        } as any);
+        gather.say(
+          { voice: voice.voice, language: voice.language },
+          `${transferMessage} ${greeting}`
         );
       }
-      
-      callMonitor.updateCallDepartment(CallSid, result.routeTo);
     } else {
-      // Generate AI response with ElevenLabs for better quality
-      try {
-        // Check cache first
-        const cacheKey = `${result.response.substring(0, 100)}_en`;
-        let audioBuffer = audioCache.get(cacheKey);
-        
-        if (!audioBuffer) {
-          // Generate speech with ElevenLabs
-          audioBuffer = await voiceService.generateSpeech(result.response, 'en');
-          
-          // Cache the audio (limit cache size)
-          if (audioCache.size < 100) {
-            audioCache.set(cacheKey, audioBuffer);
-          }
-        }
-        
-        // Upload audio to a temporary URL (we'll use TwiML with Polly as fallback)
-        // For now, use Polly for faster response
-        const gather = twiml.gather({
-          input: 'speech',
-          language: 'en-US',
-          speechTimeout: 'auto',
-          speechModel: 'phone_call',
-          enhanced: true,
-          action: '/api/twilio/process-speech',
-          method: 'POST',
-          hints: 'sales, support, finance, HR, reception, AI Receptionist, AI Note Taker, EchoGate, demo, pricing, help, yes, no, goodbye',
-        });
-        
-        gather.say(
-          { voice: 'Polly.Joanna', language: 'en-US' },
-          result.response
-        );
-        
-      } catch (ttsError) {
-        console.error('TTS error, using fallback:', ttsError);
-        
-        const gather = twiml.gather({
-          input: 'speech',
-          language: 'en-US',
-          speechTimeout: 'auto',
-          speechModel: 'phone_call',
-          enhanced: true,
-          action: '/api/twilio/process-speech',
-          method: 'POST',
-        });
-        
-        gather.say(
-          { voice: 'Polly.Joanna', language: 'en-US' },
-          result.response
-        );
-      }
+      // Speak the AI response with Polly in the caller's detected language.
+      // (ElevenLabs audio is generated for recordings/preview only; TwiML
+      // streaming of that audio would require Media Streams, so Polly is used
+      // here to avoid paying for audio that is never played.)
+      const gather = twiml.gather({
+        input: ['speech', 'dtmf'],
+        numDigits: 1,
+        language: voice.language,
+        speechTimeout: 'auto',
+        speechModel: 'phone_call',
+        enhanced: true,
+        multiLanguage: true,
+        action: activeDept ? `/api/twilio/process-speech?dept=${activeDept}` : '/api/twilio/process-speech',
+        method: 'POST',
+        hints: 'sales, support, finance, HR, reception, AI Receptionist, AI Note Taker, EchoGate, demo, pricing, help, yes, no, goodbye',
+      } as any);
+      
+      gather.say(
+        { voice: voice.voice, language: voice.language },
+        result.response
+      );
     }
 
   } catch (error) {
     console.error('Error processing speech:', error);
     
-    const fallbackResponse = voiceService.getFallbackResponse('en');
+    const session = voiceService.getSession(CallSid);
+    const language = session?.language || 'en';
+    const voice = getPollyVoice(language);
+    const fallbackResponse = voiceService.getFallbackResponse(language);
     
     const gather = twiml.gather({
-      input: 'speech',
-      language: 'en-US',
+      input: ['speech', 'dtmf'],
+      numDigits: 1,
+      language: voice.language,
       speechTimeout: 'auto',
       speechModel: 'phone_call',
       enhanced: true,
-      action: '/api/twilio/process-speech',
+      multiLanguage: true,
+      action: activeDept ? `/api/twilio/process-speech?dept=${activeDept}` : '/api/twilio/process-speech',
       method: 'POST',
-    });
+    } as any);
     
     gather.say(
-      { voice: 'Polly.Joanna', language: 'en-US' },
+      { voice: voice.voice, language: voice.language },
       fallbackResponse
     );
   }
@@ -253,7 +334,7 @@ router.post('/process-dtmf', async (req, res) => {
   
   console.log(`⌨️ DTMF from ${CallSid}: ${Digits}`);
 
-  const twiml = new Twilio.twiml.VoiceResponse();
+  const twiml = new twilio.twiml.VoiceResponse();
 
   const menuOptions: Record<string, string> = {
     '1': 'sales',
@@ -312,6 +393,11 @@ router.post('/status', async (req, res) => {
   const callMonitor = req.app.locals.callMonitor;
 
   if (CallStatus === 'completed' || CallStatus === 'failed' || CallStatus === 'busy' || CallStatus === 'no-answer') {
+    // Alert the org when a call was missed (best effort).
+    if (['no-answer', 'busy', 'failed', 'canceled'].includes(CallStatus)) {
+      void sendMissedCallAlert(From || 'unknown', 'reception');
+    }
+
     // Get final transcript
     const transcript = voiceService.formatTranscript(CallSid);
     
@@ -370,7 +456,7 @@ router.post('/transfer', async (req, res) => {
   console.log(`🔄 Transferring call ${CallSid} to ${To || Department}`);
 
   try {
-    const twiml = new Twilio.twiml.VoiceResponse();
+    const twiml = new twilio.twiml.VoiceResponse();
     
     // Announce transfer
     twiml.say(
@@ -436,16 +522,19 @@ router.post('/sms', async (req, res) => {
 
   const dbService = req.app.locals.dbService;
   const callMonitor = req.app.locals.callMonitor;
-  const receptionService = getReceptionService();
 
   try {
-    // Process with AI agent
+    // Process with AI agent - all department services provided so agents can
+    // execute their tools and records are shared org-wide.
     const context = {
       sessionId: MessageSid,
       phoneNumber: From,
       dbService,
       callMonitor,
-      receptionService,
+      receptionService: getReceptionService(),
+      hrService: getHRService(),
+      salesService: getSalesService(),
+      accountingService: getAccountingService(),
     };
 
     const result = await agentManager.routeAndProcess(Body, context);
@@ -480,16 +569,19 @@ router.post('/whatsapp', async (req, res) => {
 
   const dbService = req.app.locals.dbService;
   const callMonitor = req.app.locals.callMonitor;
-  const receptionService = getReceptionService();
 
   try {
-    // Process with AI agent
+    // Process with AI agent - all department services provided so agents can
+    // execute their tools and records are shared org-wide.
     const context = {
       sessionId: MessageSid,
       phoneNumber: From,
       dbService,
       callMonitor,
-      receptionService,
+      receptionService: getReceptionService(),
+      hrService: getHRService(),
+      salesService: getSalesService(),
+      accountingService: getAccountingService(),
     };
 
     const result = await agentManager.routeAndProcess(Body, context);
@@ -519,34 +611,8 @@ router.post('/whatsapp', async (req, res) => {
 // REAL-TIME STREAMING (WebSocket)
 // ============================================
 
-// This endpoint is for WebSocket upgrade - handled separately in server
-router.ws = (ws: any, req: any) => {
-  console.log('WebSocket connection for media stream');
-  
-  ws.on('message', (message: Buffer) => {
-    try {
-      const msg = JSON.parse(message.toString());
-      
-      if (msg.event === 'start') {
-        const { callSid } = msg.start;
-        console.log(`Stream started for call: ${callSid}`);
-        
-        // Handle stream connection
-        voiceService.handleStreamConnection(ws, callSid);
-      }
-    } catch (error) {
-      console.error('Error handling WebSocket message:', error);
-    }
-  });
-  
-  ws.on('close', () => {
-    console.log('WebSocket connection closed');
-  });
-  
-  ws.on('error', (error: any) => {
-    console.error('WebSocket error:', error);
-  });
-};
+// NOTE: Twilio Media Streams are handled in server/index.ts on the /ws
+// endpoint (path contains '/stream'). No router-level handler needed here.
 
 // ============================================
 // VOICE CONFIGURATION
@@ -566,6 +632,28 @@ router.get('/voice-config/:language', (req, res) => {
   };
   
   res.json(configs[language] || configs.en);
+});
+
+// Test Twilio credentials with a real API call (no fake delay).
+router.post('/test', async (req, res) => {
+  const sid = process.env.TWILIO_ACCOUNT_SID;
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
+
+  if (!sid || !authToken) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Twilio credentials are not configured. Set TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in the environment.',
+    });
+  }
+
+  try {
+    const client = twilio(sid, authToken);
+    const account = await client.api.accounts(sid).fetch();
+    res.json({ ok: true, friendlyName: account.friendlyName, status: account.status });
+  } catch (error) {
+    console.error('Twilio credential test failed:', error instanceof Error ? error.message : error);
+    res.status(502).json({ ok: false, error: 'Twilio rejected the configured credentials.' });
+  }
 });
 
 // Generate speech with ElevenLabs (for testing)
@@ -603,17 +691,32 @@ router.get('/transcript/:callSid', (req, res) => {
 
 // Get active calls
 router.get('/active-calls', (req, res) => {
+  const callMonitor = req.app.locals.callMonitor;
   const sessions = voiceService.getActiveSessions();
   
-  res.json({
-    count: sessions.length,
-    calls: sessions.map(s => ({
+  // Merge live voice sessions with call-monitor data so the frontend gets
+  // the full ActiveCall shape (department, status, to, transcript, duration).
+  const calls = sessions.map(s => {
+    const monitored = callMonitor.getActiveCalls().find((c: any) => c.callSid === s.callSid);
+    return {
       callSid: s.callSid,
       from: s.from,
+      to: monitored?.to || s.to || '',
+      department: monitored?.department || 'reception',
+      status: monitored?.status || 'active',
+      startTime: monitored?.startTime || s.lastActivity,
       language: s.language,
-      duration: Math.floor((Date.now() - s.lastActivity.getTime()) / 1000),
       isProcessing: s.isProcessing,
-    })),
+      duration: monitored
+        ? Math.floor((Date.now() - monitored.startTime.getTime()) / 1000)
+        : Math.floor((Date.now() - s.lastActivity.getTime()) / 1000),
+      transcript: monitored?.transcript || [],
+    };
+  });
+  
+  res.json({
+    count: calls.length,
+    calls,
   });
 });
 

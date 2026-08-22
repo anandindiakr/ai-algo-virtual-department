@@ -9,22 +9,28 @@ A comprehensive 24/7 multilingual AI phone and chat agent system for AI Algo (S)
 ai-algo-virtual-department/
 ├── server/                    # Backend (Node.js + Express + TypeScript)
 │   ├── agents/               # AI Agent System
-│   │   ├── BaseAgent.ts      # Base agent class with OpenAI integration
-│   │   ├── RouterAgent.ts    # Intent classification and routing
-│   │   ├── FinanceAgent.ts   # Finance & Accounts AI Agent
-│   │   ├── HRAgent.ts        # HR Manager AI Agent
-│   │   ├── ReceptionistAgent.ts  # Receptionist AI Agent
-│   │   ├── SalesAgent.ts     # Sales & Customer Care AI Agent
-│   │   └── AgentManager.ts   # Agent coordination and management
+│   │   ├── BaseAgent.ts          # Base agent class with OpenAI integration
+│   │   ├── RouterAgent.ts        # Intent classification and routing
+│   │   ├── SmartAccountingAgent.ts  # Finance & Accounts AI Agent
+│   │   ├── SmartHRAgent.ts       # HR Manager AI Agent
+│   │   ├── SmartReceptionistAgent.ts # Receptionist AI Agent
+│   │   ├── SmartSalesAgent.ts    # Sales & Customer Care AI Agent (also Support)
+│   │   └── AgentManager.ts       # Agent coordination and management
 │   ├── routes/               # API Routes
 │   │   ├── twilio.ts         # Twilio webhooks (voice, SMS, WhatsApp)
 │   │   ├── agents.ts         # Agent API endpoints
 │   │   ├── logs.ts           # Call logs, tickets, leads API
 │   │   ├── config.ts         # Configuration API
-│   │   └── dashboard.ts      # Dashboard stats API
+│   │   ├── dashboard.ts      # Dashboard stats + analytics API
+│   │   ├── accounting.ts     # Accounting / GST / tax API
+│   │   ├── documents.ts      # Document upload API
+│   │   ├── auth.ts           # Login / session API
+│   │   └── prompts.ts        # Agent prompt persistence API
 │   ├── services/             # Business Logic
-│   │   ├── database.ts       # Database service (mock/Supabase/Airtable)
-│   │   └── callMonitor.ts    # Real-time call monitoring with WebSocket
+│   │   ├── database.ts       # Shared in-memory database (single source of truth)
+│   │   ├── callMonitor.ts    # Real-time call monitoring with WebSocket
+│   │   ├── promptService.ts  # Custom agent prompts (persisted to data/prompts.json)
+│   │   └── auth.ts           # HMAC token signing / verification
 │   └── index.ts              # Main server entry point
 │
 ├── src/                       # Frontend (React + TypeScript + Vite)
@@ -56,8 +62,6 @@ ai-algo-virtual-department/
 │   └── deploy.sh             # Deployment helper script
 │
 ├── .env.example              # Environment variables template
-├── docker-compose.yml        # Docker Compose configuration
-├── Dockerfile                # Docker image configuration
 ├── vercel.json               # Vercel deployment config
 ├── README.md                 # Comprehensive documentation
 └── package.json              # Dependencies and scripts
@@ -162,9 +166,10 @@ OPENAI_API_KEY=sk-your-key
 DEEPGRAM_API_KEY=your-key
 ELEVENLABS_API_KEY=your-key
 
-# Auth (Optional)
-CLERK_PUBLISHABLE_KEY=your-key
-CLERK_SECRET_KEY=your-secret
+# Auth
+AUTH_USERNAME=admin
+AUTH_PASSWORD=change-me
+AUTH_SECRET=a-long-random-string-for-signing-sessions
 
 # Database (Optional)
 SUPABASE_URL=your-url
@@ -220,10 +225,10 @@ The system supports:
 
 ## Security Features
 
-- API key authentication for webhooks
+- Dashboard login with HMAC-signed session tokens (`AUTH_USERNAME` / `AUTH_PASSWORD` / `AUTH_SECRET`)
+- Twilio webhook signature validation (`X-Twilio-Signature`) on all `/api/twilio` routes
 - Environment variable management
 - No sensitive data in logs
-- Optional Clerk authentication for dashboard
 
 ## Monitoring & Analytics
 

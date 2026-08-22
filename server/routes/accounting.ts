@@ -8,9 +8,20 @@ const router = Router();
 const accountingService = getAccountingService();
 const agentManager = getAgentManager();
 
+// Wait for the ledger to hydrate from Supabase before serving any read/write
+// so the first request never sees stale sample data.
+router.use(async (req, res, next) => {
+  try {
+    await accountingService.ensureReady();
+  } catch {
+    // keep going — in-memory data is still usable
+  }
+  next();
+});
+
 // Middleware to attach services
 router.use((req, res, next) => {
-  req.accountingService = accountingService;
+  (req as any).accountingService = accountingService;
   next();
 });
 

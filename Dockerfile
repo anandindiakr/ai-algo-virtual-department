@@ -8,13 +8,13 @@ WORKDIR /app
 # Copy package files
 COPY package*.json ./
 
-# Install dependencies
-RUN npm ci --only=production
+# Install dependencies (all deps — vite/tsc are needed to build, tsx runs the server)
+RUN npm ci
 
 # Copy source code
 COPY . .
 
-# Build the application
+# Build the application (client bundle + typecheck)
 RUN npm run build
 
 # Expose port

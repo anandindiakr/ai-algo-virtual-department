@@ -27,6 +27,7 @@ import {
   Target
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 
 interface DashboardSummary {
   financialSnapshot: {
@@ -83,6 +84,10 @@ export default function SmartAccounting() {
   const [dashboardData, setDashboardData] = useState<DashboardSummary | null>(null);
   const [balanceSheet, setBalanceSheet] = useState<BalanceSheet | null>(null);
   const [profitLoss, setProfitLoss] = useState<ProfitLoss | null>(null);
+  const [ratios, setRatios] = useState<any>(null);
+  const [productProfitability, setProductProfitability] = useState<any[]>([]);
+  const [cashFlowForecast, setCashFlowForecast] = useState<any>(null);
+  const [budgetVariance, setBudgetVariance] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedPeriod, setSelectedPeriod] = useState('2024-12');
   const [documents, setDocuments] = useState<any[]>([]);
@@ -91,7 +96,45 @@ export default function SmartAccounting() {
     fetchDashboardData();
     fetchBalanceSheet();
     fetchProfitLoss();
+    fetchReports();
   }, []);
+
+  const fetchReports = async () => {
+    try {
+      const [ratioRes, productRes, cashRes, varianceRes] = await Promise.all([
+        fetch('/api/accounting/ratio-analysis', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ as_of_date: '2024-12-31', ratios: ['all'] }),
+        }),
+        fetch('/api/accounting/product-profitability', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ period_start: '2024-01-01', period_end: '2024-12-31', include_overhead_allocation: true }),
+        }),
+        fetch('/api/accounting/cash-flow-forecast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ start_week: '2025-01-06' }),
+        }),
+        fetch('/api/accounting/variance-analysis', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ period: '2024-12', compare_to: 'budget', threshold_percent: 1 }),
+        }),
+      ]);
+      const ratioData = (await ratioRes.json()).data;
+      const productData = (await productRes.json()).data;
+      const cashData = (await cashRes.json()).data;
+      const varianceData = (await varianceRes.json()).data;
+      if (ratioData) setRatios(ratioData.ratios);
+      if (productData) setProductProfitability(productData.products || []);
+      if (cashData) setCashFlowForecast(cashData);
+      if (varianceData) setBudgetVariance(varianceData.variances || []);
+    } catch (error) {
+      console.error('Error fetching reports:', error);
+    }
+  };
 
   const fetchDashboardData = async () => {
     try {
@@ -242,9 +285,7 @@ export default function SmartAccounting() {
                   <TrendingUp className="w-5 h-5 text-blue-500" />
                 </div>
               </div>
-              <p className="text-xs text-muted-foreground mt-2">
-                Growth: +12% vs PY
-              </p>
+
             </CardContent>
           </Card>
 
@@ -393,11 +434,11 @@ export default function SmartAccounting() {
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <Button variant="outline" className="h-auto py-4 flex flex-col items-center gap-2">
+                <Button variant="outline" className="h-auto py-4 flex flex-col items-center gap-2" onClick={() => setActiveTab('financials')}>
                   <FileText className="w-6 h-6" />
-                  <span>Generate P&L</span>
+                  <span>View P&L</span>
                 </Button>
-                <Button variant="outline" className="h-auto py-4 flex flex-col items-center gap-2">
+                <Button variant="outline" className="h-auto py-4 flex flex-col items-center gap-2" onClick={() => setActiveTab('financials')}>
                   <Building className="w-6 h-6" />
                   <span>Balance Sheet</span>
                 </Button>
@@ -405,7 +446,7 @@ export default function SmartAccounting() {
                   <BarChart3 className="w-6 h-6" />
                   <span>Ratio Analysis</span>
                 </Button>
-                <Button variant="outline" className="h-auto py-4 flex flex-col items-center gap-2">
+                <Button variant="outline" className="h-auto py-4 flex flex-col items-center gap-2" onClick={() => setActiveTab('forecasting')}>
                   <Target className="w-6 h-6" />
                   <span>Budget vs Actual</span>
                 </Button>
@@ -566,15 +607,15 @@ export default function SmartAccounting() {
                 <div className="space-y-3">
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">Current Ratio</span>
-                    <Badge variant="outline">8.67</Badge>
+                    <Badge variant="outline">{ratios?.liquidity?.currentRatio ?? '—'}</Badge>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">Quick Ratio</span>
-                    <Badge variant="outline">7.56</Badge>
+                    <Badge variant="outline">{ratios?.liquidity?.quickRatio ?? '—'}</Badge>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">Cash Ratio</span>
-                    <Badge variant="outline">5.56</Badge>
+                    <Badge variant="outline">{ratios?.liquidity?.cashRatio ?? '—'}</Badge>
                   </div>
                 </div>
               </CardContent>
@@ -588,15 +629,15 @@ export default function SmartAccounting() {
                 <div className="space-y-3">
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">Gross Margin</span>
-                    <Badge className="bg-green-500/10 text-green-500">60.00%</Badge>
+                    <Badge className="bg-green-500/10 text-green-500">{ratios?.profitability?.grossMargin ?? '—'}</Badge>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">Operating Margin</span>
-                    <Badge className="bg-green-500/10 text-green-500">34.30%</Badge>
+                    <Badge className="bg-green-500/10 text-green-500">{ratios?.profitability?.operatingMargin ?? '—'}</Badge>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">Net Margin</span>
-                    <Badge className="bg-green-500/10 text-green-500">32.30%</Badge>
+                    <Badge className="bg-green-500/10 text-green-500">{ratios?.profitability?.netMargin ?? '—'}</Badge>
                   </div>
                 </div>
               </CardContent>
@@ -610,15 +651,15 @@ export default function SmartAccounting() {
                 <div className="space-y-3">
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">Asset Turnover</span>
-                    <Badge variant="outline">2.27x</Badge>
+                    <Badge variant="outline">{ratios?.efficiency?.assetTurnover ? `${ratios.efficiency.assetTurnover}x` : '—'}</Badge>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">DSO</span>
-                    <Badge variant="outline">33 days</Badge>
+                    <Badge variant="outline">{ratios?.efficiency?.dso ?? '—'}</Badge>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-muted-foreground">Inventory Turnover</span>
-                    <Badge variant="outline">8.0x</Badge>
+                    <Badge variant="outline">{ratios?.efficiency?.inventoryTurnover ? `${ratios.efficiency.inventoryTurnover}x` : '—'}</Badge>
                   </div>
                 </div>
               </CardContent>
@@ -642,42 +683,28 @@ export default function SmartAccounting() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  <TableRow>
-                    <TableCell className="font-medium">Product A</TableCell>
-                    <TableCell className="text-right">S$250,000</TableCell>
-                    <TableCell className="text-right">S$150,000</TableCell>
-                    <TableCell className="text-right">
-                      <Badge className="bg-green-500/10 text-green-500">60.00%</Badge>
-                    </TableCell>
-                    <TableCell className="text-right">S$70,000</TableCell>
-                    <TableCell className="text-right">
-                      <Badge className="bg-green-500/10 text-green-500">28.00%</Badge>
-                    </TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-medium">Product B</TableCell>
-                    <TableCell className="text-right">S$150,000</TableCell>
-                    <TableCell className="text-right">S$90,000</TableCell>
-                    <TableCell className="text-right">
-                      <Badge className="bg-green-500/10 text-green-500">60.00%</Badge>
-                    </TableCell>
-                    <TableCell className="text-right">S$45,000</TableCell>
-                    <TableCell className="text-right">
-                      <Badge className="bg-green-500/10 text-green-500">30.00%</Badge>
-                    </TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-medium">Service Package</TableCell>
-                    <TableCell className="text-right">S$100,000</TableCell>
-                    <TableCell className="text-right">S$60,000</TableCell>
-                    <TableCell className="text-right">
-                      <Badge className="bg-green-500/10 text-green-500">60.00%</Badge>
-                    </TableCell>
-                    <TableCell className="text-right">S$35,000</TableCell>
-                    <TableCell className="text-right">
-                      <Badge className="bg-green-500/10 text-green-500">35.00%</Badge>
-                    </TableCell>
-                  </TableRow>
+                  {productProfitability.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center text-muted-foreground py-6">
+                        No product data available
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    productProfitability.map((product) => (
+                      <TableRow key={product.name}>
+                        <TableCell className="font-medium">{product.name}</TableCell>
+                        <TableCell className="text-right">S${product.revenue.toLocaleString()}</TableCell>
+                        <TableCell className="text-right">S${product.grossProfit.toLocaleString()}</TableCell>
+                        <TableCell className="text-right">
+                          <Badge className="bg-green-500/10 text-green-500">{product.grossMargin}</Badge>
+                        </TableCell>
+                        <TableCell className="text-right">S${product.netProfit.toLocaleString()}</TableCell>
+                        <TableCell className="text-right">
+                          <Badge className="bg-green-500/10 text-green-500">{product.netMargin}</Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
                 </TableBody>
               </Table>
             </CardContent>
@@ -697,19 +724,33 @@ export default function SmartAccounting() {
                   <div className="grid grid-cols-3 gap-4">
                     <div className="p-3 bg-accent/50 rounded-lg text-center">
                       <p className="text-sm text-muted-foreground">Opening Balance</p>
-                      <p className="text-lg font-bold">S$125,000</p>
+                      <p className="text-lg font-bold">S${(cashFlowForecast?.weeks?.[0]?.openingBalance ?? 0).toLocaleString()}</p>
                     </div>
                     <div className="p-3 bg-accent/50 rounded-lg text-center">
                       <p className="text-sm text-muted-foreground">Min Balance</p>
-                      <p className="text-lg font-bold text-amber-500">S$118,000</p>
+                      <p className="text-lg font-bold text-amber-500">S${(cashFlowForecast?.minimumBalance ?? 0).toLocaleString()}</p>
                     </div>
                     <div className="p-3 bg-accent/50 rounded-lg text-center">
                       <p className="text-sm text-muted-foreground">Avg Balance</p>
-                      <p className="text-lg font-bold text-green-500">S$142,000</p>
+                      <p className="text-lg font-bold text-green-500">S${(cashFlowForecast?.averageBalance ?? 0).toLocaleString()}</p>
                     </div>
                   </div>
-                  <div className="h-32 bg-accent/30 rounded-lg flex items-center justify-center">
-                    <p className="text-muted-foreground">Cash Flow Chart Placeholder</p>
+                  <div className="h-32">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={cashFlowForecast?.weeks ?? []}>
+                        <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                        <XAxis dataKey="week" tick={{ fontSize: 10 }} />
+                        <YAxis tick={{ fontSize: 10 }} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: 'hsl(var(--card))',
+                            border: '1px solid hsl(var(--border))',
+                            borderRadius: '8px',
+                          }}
+                        />
+                        <Bar dataKey="closingBalance" fill="#10b981" name="Closing Balance" />
+                      </BarChart>
+                    </ResponsiveContainer>
                   </div>
                 </div>
               </CardContent>
@@ -722,19 +763,30 @@ export default function SmartAccounting() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="p-3 bg-accent/50 rounded-lg text-center">
-                      <p className="text-sm text-muted-foreground">Projected Revenue</p>
-                      <p className="text-lg font-bold">S$5,520,000</p>
-                    </div>
-                    <div className="p-3 bg-accent/50 rounded-lg text-center">
-                      <p className="text-sm text-muted-foreground">Projected EBITDA</p>
-                      <p className="text-lg font-bold">S$2,042,000</p>
-                    </div>
-                  </div>
-                  <div className="h-32 bg-accent/30 rounded-lg flex items-center justify-center">
-                    <p className="text-muted-foreground">Revenue Forecast Chart Placeholder</p>
-                  </div>
+                  {(() => {
+                    const weeks = cashFlowForecast?.weeks || [];
+                    if (weeks.length === 0) {
+                      return <p className="text-sm text-muted-foreground text-center py-8">No forecast data available.</p>;
+                    }
+                    return (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-3 gap-4">
+                          <div className="p-3 bg-accent/50 rounded-lg text-center">
+                            <p className="text-xs text-muted-foreground">Weeks</p>
+                            <p className="text-lg font-bold">{weeks.length}</p>
+                          </div>
+                          <div className="p-3 bg-accent/50 rounded-lg text-center">
+                            <p className="text-xs text-muted-foreground">Min Balance</p>
+                            <p className="text-lg font-bold">S${(cashFlowForecast.minimumBalance ?? 0).toLocaleString()}</p>
+                          </div>
+                          <div className="p-3 bg-accent/50 rounded-lg text-center">
+                            <p className="text-xs text-muted-foreground">Avg Balance</p>
+                            <p className="text-lg font-bold">S${(cashFlowForecast.averageBalance ?? 0).toLocaleString()}</p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </CardContent>
             </Card>
@@ -757,30 +809,35 @@ export default function SmartAccounting() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  <TableRow>
-                    <TableCell>Revenue</TableCell>
-                    <TableCell className="text-right">S$480,000</TableCell>
-                    <TableCell className="text-right">S$500,000</TableCell>
-                    <TableCell className="text-right text-green-500">+S$20,000</TableCell>
-                    <TableCell className="text-right text-green-500">+4.2%</TableCell>
-                    <TableCell><Badge className="bg-green-500/10 text-green-500">Favorable</Badge></TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>COGS</TableCell>
-                    <TableCell className="text-right">S$190,000</TableCell>
-                    <TableCell className="text-right">S$200,000</TableCell>
-                    <TableCell className="text-right text-red-500">-S$10,000</TableCell>
-                    <TableCell className="text-right text-red-500">-5.3%</TableCell>
-                    <TableCell><Badge className="bg-red-500/10 text-red-500">Unfavorable</Badge></TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>Marketing</TableCell>
-                    <TableCell className="text-right">S$25,000</TableCell>
-                    <TableCell className="text-right">S$30,000</TableCell>
-                    <TableCell className="text-right text-red-500">-S$5,000</TableCell>
-                    <TableCell className="text-right text-red-500">-20.0%</TableCell>
-                    <TableCell><Badge className="bg-red-500/10 text-red-500">Unfavorable</Badge></TableCell>
-                  </TableRow>
+                  {budgetVariance.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center text-muted-foreground py-6">
+                        No budget variance data available
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    budgetVariance.map((v) => {
+                      const favorable = v.variance > 0;
+                      return (
+                        <TableRow key={v.item}>
+                          <TableCell>{v.item}</TableCell>
+                          <TableCell className="text-right">S${v.budget.toLocaleString()}</TableCell>
+                          <TableCell className="text-right">S${v.actual.toLocaleString()}</TableCell>
+                          <TableCell className={`text-right ${favorable ? 'text-green-500' : 'text-red-500'}`}>
+                            {favorable ? '+' : ''}S${v.variance.toLocaleString()}
+                          </TableCell>
+                          <TableCell className={`text-right ${favorable ? 'text-green-500' : 'text-red-500'}`}>
+                            {v.variancePercent > 0 ? '+' : ''}{v.variancePercent}%
+                          </TableCell>
+                          <TableCell>
+                            <Badge className={favorable ? 'bg-green-500/10 text-green-500' : 'bg-red-500/10 text-red-500'}>
+                              {favorable ? 'Favorable' : 'Unfavorable'}
+                            </Badge>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
                 </TableBody>
               </Table>
             </CardContent>

@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode, useCallback, useRef } from 'react';
+import { getToken } from '../lib/auth';
+import { useAuth } from './AuthContext';
 
 interface WebSocketMessage {
   type: string;
@@ -16,6 +18,7 @@ interface WebSocketContextType {
 const WebSocketContext = createContext<WebSocketContextType | undefined>(undefined);
 
 export function WebSocketProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
   const [connected, setConnected] = useState(false);
   const [activeCalls, setActiveCalls] = useState<any[]>([]);
   const [stats, setStats] = useState<any>({});
@@ -24,7 +27,17 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const connect = useCallback(() => {
-    const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:3001/ws';
+    // Only connect while signed in — the socket carries the session token.
+    const token = getToken();
+    if (!token) {
+      setConnected(false);
+      return;
+    }
+    // Use the same host the page is served from (Vite proxies /ws to the
+    // backend in dev; in production the WS lives on the same origin).
+    const fallbackUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+    const baseUrl = import.meta.env.VITE_WS_URL || fallbackUrl;
+    const wsUrl = `${baseUrl}?token=${encodeURIComponent(token)}`;
     
     try {
       const ws = new WebSocket(wsUrl);
@@ -53,10 +66,16 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         console.log('WebSocket disconnected');
         setConnected(false);
-        // Reconnect after 5 seconds
+        // Code 4001 = rejected (missing/invalid token), and a missing token
+        // means the user signed out. Don't retry until the user signs in again;
+        // otherwise reconnect after 5 seconds.
+        if (event.code === 4001 || !getToken()) {
+          wsRef.current = null;
+          return;
+        }
         reconnectTimeoutRef.current = setTimeout(connect, 5000);
       };
 
@@ -69,17 +88,33 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    // Connect when the user signs in; tear down when they sign out.
+    if (!user) {
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      setConnected(false);
+      return;
+    }
+
     connect();
 
     return () => {
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
       }
       if (wsRef.current) {
         wsRef.current.close();
+        wsRef.current = null;
       }
     };
-  }, [connect]);
+  }, [connect, user]);
 
   const sendMessage = useCallback((message: any) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {

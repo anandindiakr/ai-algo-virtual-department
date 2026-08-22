@@ -817,6 +817,6 @@ export class SmartHRAgent extends BaseAgent {
       return await hrService.getTicketStatus(args.ticket_id);
     }
     
-    return { status: 'error', message: `Unknown tool: ${toolName}` };
+    return super.executeTool(toolName, args, context);
   }
 }

@@ -39,11 +39,24 @@ interface TaxComputation {
   status: 'draft' | 'eci_filed' | 'form_c_filed';
 }
 
+const COUNTRIES: Record<string, { name: string; taxRate: string; gstLabel: string; currency: string; taxAuthority: string; corpTaxRate: string }> = {
+  SG: { name: 'Singapore', taxRate: '17%', gstLabel: 'GST F5 (9%)', currency: 'S$', taxAuthority: 'IRAS/ACRA', corpTaxRate: '17%' },
+  US: { name: 'United States', taxRate: '21%', gstLabel: 'Sales Tax', currency: '$', taxAuthority: 'IRS', corpTaxRate: '21%' },
+  UK: { name: 'United Kingdom', taxRate: '25%', gstLabel: 'VAT (20%)', currency: '£', taxAuthority: 'HMRC', corpTaxRate: '25%' },
+  AU: { name: 'Australia', taxRate: '30%', gstLabel: 'GST (10%)', currency: 'A$', taxAuthority: 'ATO', corpTaxRate: '30%' },
+  AE: { name: 'UAE', taxRate: '9%', gstLabel: 'VAT (5%)', currency: 'AED', taxAuthority: 'FTA', corpTaxRate: '9%' },
+  MY: { name: 'Malaysia', taxRate: '24%', gstLabel: 'SST (10%)', currency: 'RM', taxAuthority: 'LHDN', corpTaxRate: '24%' },
+  IN: { name: 'India', taxRate: '25%', gstLabel: 'GST (18%)', currency: '₹', taxAuthority: 'CBDT/GSTN', corpTaxRate: '25%' },
+  HK: { name: 'Hong Kong', taxRate: '16.5%', gstLabel: 'N/A', currency: 'HK$', taxAuthority: 'IRD', corpTaxRate: '16.5%' },
+};
+
 export default function SingaporeFinance() {
   const [activeTab, setActiveTab] = useState('overview');
+  const [country, setCountry] = useState('SG');
   const [gstData, setGstData] = useState<GSTF5Data[]>([]);
   const [taxData, setTaxData] = useState<TaxComputation[]>([]);
   const [documents, setDocuments] = useState<any[]>([]);
+  const [chartOfAccounts, setChartOfAccounts] = useState<any[]>([]);
   const [stats, setStats] = useState({
     totalRevenue: 0,
     totalExpenses: 0,
@@ -56,52 +69,112 @@ export default function SingaporeFinance() {
   }, []);
 
   const fetchFinanceData = async () => {
-    // Mock data - in production, fetch from API
-    setGstData([
-      {
-        period: 'Q4 2024',
-        box1: 9000,
-        box2: 4500,
-        box3: 4500,
-        box4: 100000,
-        box5: 50000,
-        status: 'draft',
-        dueDate: '2025-01-31',
-      },
-      {
-        period: 'Q3 2024',
-        box1: 8100,
-        box2: 4050,
-        box3: 4050,
-        box4: 90000,
-        box5: 45000,
-        status: 'filed',
-        dueDate: '2024-10-31',
-      },
-    ]);
+    try {
+      // Real data from the shared accounting service
+      const [gstQ4Res, gstQ3Res, taxRes, summaryRes] = await Promise.all([
+        fetch('/api/accounting/gst-f5', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ period_start: '2024-10-01', period_end: '2024-12-31' }),
+        }),
+        fetch('/api/accounting/gst-f5', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ period_start: '2024-07-01', period_end: '2024-09-30' }),
+        }),
+        fetch('/api/accounting/tax-computation', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ya: '2024' }),
+        }),
+        fetch('/api/accounting/dashboard-summary'),
+      ]);
 
-    setTaxData([
-      {
-        ya: '2024',
-        revenue: 500000,
-        allowableExpenses: 300000,
-        capitalAllowances: 50000,
-        chargeableIncome: 150000,
-        taxPayable: 25500,
-        status: 'draft',
-      },
-    ]);
+      const gstQ4 = (await gstQ4Res.json()).data;
+      const gstQ3 = (await gstQ3Res.json()).data;
+      const tax = (await taxRes.json()).data;
+      const summary = (await summaryRes.json()).data;
 
-    setStats({
-      totalRevenue: 500000,
-      totalExpenses: 300000,
-      gstPayable: 4500,
-      taxEstimate: 25500,
-    });
+      setGstData([
+        {
+          period: 'Q4 2024',
+          box1: gstQ4.box1_outputTax,
+          box2: gstQ4.box2_inputTax,
+          box3: gstQ4.box3_netGST,
+          box4: gstQ4.box4_totalSupplies,
+          box5: gstQ4.box5_totalPurchases,
+          status: 'draft',
+          dueDate: '2025-01-31',
+        },
+        {
+          period: 'Q3 2024',
+          box1: gstQ3.box1_outputTax,
+          box2: gstQ3.box2_inputTax,
+          box3: gstQ3.box3_netGST,
+          box4: gstQ3.box4_totalSupplies,
+          box5: gstQ3.box5_totalPurchases,
+          status: 'filed',
+          dueDate: '2024-10-31',
+        },
+      ]);
+
+      setTaxData([
+        {
+          ya: tax.ya,
+          revenue: tax.computation.revenue,
+          allowableExpenses: tax.computation.less_allowableExpenses,
+          capitalAllowances: tax.computation.less_capitalAllowances,
+          chargeableIncome: tax.computation.chargeableIncome,
+          taxPayable: tax.computation.taxPayable,
+          status: 'draft',
+        },
+      ]);
+
+      setStats({
+        totalRevenue: summary.performance.revenue,
+        totalExpenses: summary.performance.revenue - summary.performance.netProfit,
+        gstPayable: gstQ4.box3_netGST,
+        taxEstimate: tax.computation.taxPayable,
+      });
+
+      // Chart of Accounts for the Bookkeeping tab
+      const coaRes = await fetch('/api/accounting/chart-of-accounts');
+      const coaData = await coaRes.json();
+      if (coaData.data?.accounts) setChartOfAccounts(coaData.data.accounts);
+    } catch (error) {
+      console.error('Error fetching finance data:', error);
+      toast.error('Failed to load finance data');
+    }
   };
 
   const generateGSTF5 = async (period: string) => {
-    toast.success(`GST F5 for ${period} generated`);
+    try {
+      const res = await fetch('/api/accounting/gst-f5', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ period_start: '2024-10-01', period_end: '2024-12-31' }),
+      });
+      const { data } = await res.json();
+      setGstData((prev) =>
+        prev.map((g) =>
+          g.period === period
+            ? {
+                ...g,
+                box1: data.box1_outputTax,
+                box2: data.box2_inputTax,
+                box3: data.box3_netGST,
+                box4: data.box4_totalSupplies,
+                box5: data.box5_totalPurchases,
+              }
+            : g
+        )
+      );
+      setStats((s) => ({ ...s, gstPayable: data.box3_netGST }));
+      toast.success(`GST F5 for ${period} generated`);
+    } catch (error) {
+      console.error('Error generating GST F5:', error);
+      toast.error('Failed to generate GST F5');
+    }
   };
 
   const fileGST = async (period: string) => {
@@ -113,7 +186,30 @@ export default function SingaporeFinance() {
   };
 
   const generateTaxComputation = async (ya: string) => {
-    toast.success(`Tax Computation for YA ${ya} generated`);
+    try {
+      const res = await fetch('/api/accounting/tax-computation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ya }),
+      });
+      const { data } = await res.json();
+      setTaxData([
+        {
+          ya: data.ya,
+          revenue: data.computation.revenue,
+          allowableExpenses: data.computation.less_allowableExpenses,
+          capitalAllowances: data.computation.less_capitalAllowances,
+          chargeableIncome: data.computation.chargeableIncome,
+          taxPayable: data.computation.taxPayable,
+          status: 'draft',
+        },
+      ]);
+      setStats((s) => ({ ...s, taxEstimate: data.computation.taxPayable }));
+      toast.success(`Tax Computation for YA ${ya} generated`);
+    } catch (error) {
+      console.error('Error generating tax computation:', error);
+      toast.error('Failed to generate tax computation');
+    }
   };
 
   const getStatusBadge = (status: string) => {
@@ -131,12 +227,21 @@ export default function SingaporeFinance() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-3xl font-bold">Singapore Finance & Tax</h1>
+          <h1 className="text-3xl font-bold">Finance & Tax</h1>
           <p className="text-muted-foreground mt-1">
-            GST, Corporate Tax & Bookkeeping (IRAS/ACRA Compliant)
+            {COUNTRIES[country].gstLabel} | Corporate Tax & Bookkeeping ({COUNTRIES[country].taxAuthority} Compliant)
           </p>
         </div>
         <div className="flex gap-2">
+          <select
+            value={country}
+            onChange={(e) => setCountry(e.target.value)}
+            className="px-3 py-2 border rounded-md bg-background text-sm font-medium"
+          >
+            {Object.entries(COUNTRIES).map(([code, c]) => (
+              <option key={code} value={code}>{c.name}</option>
+            ))}
+          </select>
           <Button variant="outline">
             <Download className="w-4 h-4 mr-2" />
             Export Reports
@@ -151,7 +256,7 @@ export default function SingaporeFinance() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-muted-foreground">Total Revenue (YTD)</p>
-                <p className="text-2xl font-bold">S${stats.totalRevenue.toLocaleString()}</p>
+                <p className="text-2xl font-bold">{COUNTRIES[country].currency}{stats.totalRevenue.toLocaleString()}</p>
               </div>
               <div className="w-10 h-10 bg-green-500/10 rounded-lg flex items-center justify-center">
                 <TrendingUp className="w-5 h-5 text-green-500" />
@@ -165,7 +270,7 @@ export default function SingaporeFinance() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-muted-foreground">Total Expenses (YTD)</p>
-                <p className="text-2xl font-bold">S${stats.totalExpenses.toLocaleString()}</p>
+                <p className="text-2xl font-bold">{COUNTRIES[country].currency}{stats.totalExpenses.toLocaleString()}</p>
               </div>
               <div className="w-10 h-10 bg-red-500/10 rounded-lg flex items-center justify-center">
                 <Receipt className="w-5 h-5 text-red-500" />
@@ -178,8 +283,8 @@ export default function SingaporeFinance() {
           <CardContent className="p-6">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm text-muted-foreground">GST Payable (Q4)</p>
-                <p className="text-2xl font-bold">S${stats.gstPayable.toLocaleString()}</p>
+                <p className="text-sm text-muted-foreground">{COUNTRIES[country].gstLabel} Payable (Q4)</p>
+                <p className="text-2xl font-bold">{COUNTRIES[country].currency}{stats.gstPayable.toLocaleString()}</p>
               </div>
               <div className="w-10 h-10 bg-blue-500/10 rounded-lg flex items-center justify-center">
                 <Percent className="w-5 h-5 text-blue-500" />
@@ -193,7 +298,7 @@ export default function SingaporeFinance() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-muted-foreground">Est. Tax Payable (YA2024)</p>
-                <p className="text-2xl font-bold">S${stats.taxEstimate.toLocaleString()}</p>
+                <p className="text-2xl font-bold">{COUNTRIES[country].currency}{stats.taxEstimate.toLocaleString()}</p>
               </div>
               <div className="w-10 h-10 bg-purple-500/10 rounded-lg flex items-center justify-center">
                 <Building className="w-5 h-5 text-purple-500" />
@@ -231,7 +336,7 @@ export default function SingaporeFinance() {
                     </div>
                     <div className="text-right">
                       <p className="font-medium text-amber-600">Due: 31 Jan 2025</p>
-                      <p className="text-sm text-muted-foreground">15 days remaining</p>
+                      <p className="text-sm text-muted-foreground">Check filing due date</p>
                     </div>
                   </div>
                   <div className="flex items-center justify-between p-3 bg-blue-500/10 rounded-lg">
@@ -289,7 +394,7 @@ export default function SingaporeFinance() {
                   GST F5 Returns
                 </CardTitle>
                 <CardDescription>
-                  Current GST Rate: 9% | Filing Frequency: Quarterly
+                  {COUNTRIES[country].name} Tax Rate: {COUNTRIES[country].taxRate} | Filing Frequency: Quarterly
                 </CardDescription>
               </div>
               <Button onClick={() => generateGSTF5('Q4 2024')}>
@@ -347,14 +452,6 @@ export default function SingaporeFinance() {
             <CardContent>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <p className="text-sm text-muted-foreground">GST Registration Number</p>
-                  <p className="font-medium">M9037XXXX</p>
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Effective Date</p>
-                  <p className="font-medium">1 Jan 2020</p>
-                </div>
-                <div>
                   <p className="text-sm text-muted-foreground">Filing Frequency</p>
                   <p className="font-medium">Quarterly</p>
                 </div>
@@ -363,6 +460,9 @@ export default function SingaporeFinance() {
                   <p className="font-medium">Accrual</p>
                 </div>
               </div>
+              <p className="text-xs text-muted-foreground mt-3">
+                GST registration details are managed in your IRAS account.
+              </p>
             </CardContent>
           </Card>
         </TabsContent>
@@ -377,7 +477,7 @@ export default function SingaporeFinance() {
                   Corporate Tax
                 </CardTitle>
                 <CardDescription>
-                  ECI & Form C-S Filing | Corporate Tax Rate: 17%
+                  ECI & Form C-S Filing | Corporate Tax Rate: {COUNTRIES[country].corpTaxRate}
                 </CardDescription>
               </div>
               <div className="flex gap-2">
@@ -536,138 +636,98 @@ export default function SingaporeFinance() {
 
         {/* Bookkeeping Tab */}
         <TabsContent value="bookkeeping" className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>Chart of Accounts (SFRS Compliant)</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Account Code</TableHead>
-                    <TableHead>Account Name</TableHead>
-                    <TableHead>Type</TableHead>
-                    <TableHead className="text-right">Balance (S$)</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow>
-                    <TableCell className="font-mono">1000</TableCell>
-                    <TableCell>Cash at Bank (DBS)</TableCell>
-                    <TableCell>Asset</TableCell>
-                    <TableCell className="text-right">125,000.00</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-mono">1100</TableCell>
-                    <TableCell>Accounts Receivable</TableCell>
-                    <TableCell>Asset</TableCell>
-                    <TableCell className="text-right">45,000.00</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-mono">1500</TableCell>
-                    <TableCell>Office Equipment</TableCell>
-                    <TableCell>Fixed Asset</TableCell>
-                    <TableCell className="text-right">25,000.00</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-mono">2000</TableCell>
-                    <TableCell>Accounts Payable</TableCell>
-                    <TableCell>Liability</TableCell>
-                    <TableCell className="text-right">(18,000.00)</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-mono">2500</TableCell>
-                    <TableCell>GST Payable</TableCell>
-                    <TableCell>Liability</TableCell>
-                    <TableCell className="text-right">(4,500.00)</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-mono">3000</TableCell>
-                    <TableCell>Share Capital</TableCell>
-                    <TableCell>Equity</TableCell>
-                    <TableCell className="text-right">(100,000.00)</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-mono">4000</TableCell>
-                    <TableCell>Revenue</TableCell>
-                    <TableCell>Income</TableCell>
-                    <TableCell className="text-right">(500,000.00)</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-mono">5000</TableCell>
-                    <TableCell>Operating Expenses</TableCell>
-                    <TableCell>Expense</TableCell>
-                    <TableCell className="text-right">300,000.00</TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {chartOfAccounts.length === 0 ? (
             <Card>
-              <CardHeader>
-                <CardTitle>Bank Reconciliation</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Bank Statement Balance (31 Dec 2024)</span>
-                    <span className="font-medium">S$125,000.00</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Book Balance</span>
-                    <span className="font-medium">S$125,000.00</span>
-                  </div>
-                  <div className="border-t pt-2 flex justify-between">
-                    <span className="font-medium">Difference</span>
-                    <span className="font-medium text-green-500">S$0.00 (Reconciled)</span>
-                  </div>
-                  <Button className="w-full">
-                    <Calculator className="w-4 h-4 mr-2" />
-                    Run Reconciliation
-                  </Button>
-                </div>
+              <CardContent className="p-8 text-center text-muted-foreground">
+                No chart of accounts data. The accounting ledger will populate this table when journal entries are posted.
               </CardContent>
             </Card>
+          ) : (
+            <>
+              <Card>
+                <CardHeader>
+                  <CardTitle>Chart of Accounts (SFRS Compliant)</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Code</TableHead>
+                        <TableHead>Name</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead className="text-right">Balance (S$)</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {chartOfAccounts
+                        .filter((a: any) => a.balance !== 0)
+                        .map((a: any) => (
+                          <TableRow key={a.code}>
+                            <TableCell className="font-mono">{a.code}</TableCell>
+                            <TableCell>{a.name}</TableCell>
+                            <TableCell className="capitalize">{a.type}</TableCell>
+                            <TableCell className="text-right">
+                              {a.balance < 0 ? `(${Math.abs(a.balance).toLocaleString()})` : a.balance.toLocaleString()}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Fixed Assets Register</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-3">
-                  <div className="p-3 bg-accent/50 rounded-lg">
-                    <div className="flex justify-between">
-                      <span className="font-medium">Laptop Computers</span>
-                      <span>S$12,000.00</span>
-                    </div>
-                    <p className="text-sm text-muted-foreground">
-                      Purchased: 15 Jan 2024 | CA Rate: 100% (1-year write-off)
-                    </p>
+              {(() => {
+                const cashBalance = Math.abs(chartOfAccounts.find((a: any) => a.code === '1000')?.balance || 0);
+                const fixedAssets = chartOfAccounts.filter((a: any) => a.type === 'asset' && a.category === 'non-current' && a.balance !== 0);
+
+                return (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <Card>
+                      <CardHeader>
+                        <CardTitle>Bank Position</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="space-y-4">
+                          <div className="flex justify-between">
+                            <span className="text-muted-foreground">Cash & Bank Balance (Book)</span>
+                            <span className="font-medium">S${cashBalance.toLocaleString()}</span>
+                          </div>
+                          <div className="border-t pt-2">
+                            <p className="text-xs text-muted-foreground">
+                              Reconcile with your bank statement to verify accuracy.
+                            </p>
+                          </div>
+                        </div>
+                      </CardContent>
+                    </Card>
+
+                    <Card>
+                      <CardHeader>
+                        <CardTitle>Non-Current Assets</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        {fixedAssets.length === 0 ? (
+                          <p className="text-sm text-muted-foreground">No non-current assets recorded.</p>
+                        ) : (
+                          <div className="space-y-3">
+                            {fixedAssets.map((a: any) => (
+                              <div key={a.code} className="p-3 bg-accent/50 rounded-lg">
+                                <div className="flex justify-between">
+                                  <span className="font-medium">{a.name}</span>
+                                  <span>S${Math.abs(a.balance).toLocaleString()}</span>
+                                </div>
+                                <p className="text-xs text-muted-foreground">Account: {a.code}</p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </CardContent>
+                    </Card>
                   </div>
-                  <div className="p-3 bg-accent/50 rounded-lg">
-                    <div className="flex justify-between">
-                      <span className="font-medium">Office Furniture</span>
-                      <span>S$8,000.00</span>
-                    </div>
-                    <p className="text-sm text-muted-foreground">
-                      Purchased: 01 Mar 2024 | CA Rate: 25% (3-year write-off)
-                    </p>
-                  </div>
-                  <div className="p-3 bg-accent/50 rounded-lg">
-                    <div className="flex justify-between">
-                      <span className="font-medium">Server Equipment</span>
-                      <span>S$5,000.00</span>
-                    </div>
-                    <p className="text-sm text-muted-foreground">
-                      Purchased: 10 Jun 2024 | CA Rate: 100% (1-year write-off)
-                    </p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
+                );
+              })()}
+            </>
+          )}
         </TabsContent>
       </Tabs>
     </div>

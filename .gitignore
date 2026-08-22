@@ -42,5 +42,8 @@ coverage
 .cache
 .parcel-cache
 
+# Runtime data (custom agent prompts are local to the environment)
+data/
+
 # TypeScript
 *.tsbuildinfo

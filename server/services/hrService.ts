@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { getDatabaseService } from './database';
 
 // Sample employee data
 const EMPLOYEES = new Map([
@@ -113,6 +114,7 @@ export class HRService {
   async applyLeave(data: any): Promise<any> {
     const leaveId = uuidv4();
     const days = this.calculateDays(data.start_date, data.end_date);
+    await getDatabaseService().applyLeave(data);
     
     return {
       success: true,
@@ -183,6 +185,7 @@ export class HRService {
 
   async submitReimbursement(data: any): Promise<any> {
     const claimId = uuidv4();
+    await getDatabaseService().submitReimbursement(data);
     return {
       success: true,
       claimId,
@@ -242,6 +245,7 @@ export class HRService {
       createdAt: new Date().toISOString(),
     };
     CANDIDATES.push(candidate);
+    await getDatabaseService().captureCandidateInfo(data);
     return {
       success: true,
       candidateId: canId,
@@ -250,6 +254,7 @@ export class HRService {
   }
 
   async scheduleInterview(data: any): Promise<any> {
+    await getDatabaseService().scheduleInterview(data);
     return {
       success: true,
       candidateId: data.candidate_id,
@@ -388,6 +393,13 @@ export class HRService {
   // Tickets
   async createHRTicket(data: any): Promise<any> {
     const ticketId = uuidv4();
+    await getDatabaseService().createTask({
+      title: `HR Ticket: ${data.category || 'General'}`,
+      department: 'hr',
+      description: data.description,
+      priority: data.priority || 'medium',
+      ...data,
+    });
     return {
       success: true,
       ticketId,

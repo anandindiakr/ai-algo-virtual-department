@@ -1,4 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
+import OpenAI from 'openai';
+import { getSupabaseClient, isSupabaseConfigured } from './supabase';
+import { getAccountingService } from './accountingService';
 
 export interface Document {
   id: string;
@@ -24,8 +27,55 @@ export interface Document {
   };
 }
 
+function rowToDocument(row: any): Document {
+  return {
+    id: row.id,
+    fileName: row.file_name,
+    fileType: row.file_type,
+    documentType: row.document_type || 'other',
+    mimeType: row.mime_type,
+    size: row.size || 0,
+    base64Content: row.content || '',
+    extractedData: row.extracted_data || undefined,
+    status: row.status || 'uploaded',
+    uploadedAt: new Date(row.uploaded_at || Date.now()),
+    processedAt: row.processed_at ? new Date(row.processed_at) : undefined,
+    uploadedBy: row.uploaded_by || undefined,
+    metadata: row.metadata || undefined,
+  };
+}
+
 export class DocumentService {
   private documents: Map<string, Document> = new Map();
+  private ready: Promise<void> | null = null;
+
+  constructor() {
+    // Hydrate from Supabase at boot so uploads survive restarts; without
+    // Supabase configured the service stays in-memory only.
+    this.ready = isSupabaseConfigured() ? this.loadFromSupabase() : Promise.resolve();
+  }
+
+  /** Resolves once documents have been loaded from storage. */
+  async ensureReady(): Promise<void> {
+    if (this.ready) await this.ready;
+  }
+
+  private async loadFromSupabase(): Promise<void> {
+    try {
+      const { data: rows, error } = await getSupabaseClient()
+        .from('documents')
+        .select('*')
+        .order('uploaded_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      for (const row of rows || []) {
+        this.documents.set(row.id, rowToDocument(row));
+      }
+      console.log(`🗄️  Loaded ${rows?.length || 0} document(s) from Supabase`);
+    } catch (err) {
+      // Schema not created yet or Supabase unreachable — keep in-memory only.
+      console.warn(`⚠️  Supabase documents load skipped: ${err instanceof Error ? err.message : err}`);
+    }
+  }
 
   async uploadDocument(data: {
     file_name: string;
@@ -56,7 +106,27 @@ export class DocumentService {
     };
     
     this.documents.set(id, document);
-    
+
+    // Mirror the upload to Supabase so it survives restarts (best effort).
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await getSupabaseClient().from('documents').insert({
+          id: document.id,
+          file_name: document.fileName,
+          file_type: document.fileType,
+          document_type: document.documentType,
+          mime_type: document.mimeType,
+          size: document.size,
+          content: document.base64Content,
+          status: document.status,
+          uploaded_by: document.uploadedBy || null,
+        });
+        if (error) throw new Error(error.message);
+      } catch (err) {
+        console.warn(`⚠️  Supabase document save failed (kept in memory): ${err instanceof Error ? err.message : err}`);
+      }
+    }
+
     // Auto-extract if it's a known document type
     if (['invoice', 'receipt', 'bank_statement'].includes(data.document_type)) {
       this.extractDocumentData(id, data.document_type as any).catch(console.error);
@@ -70,7 +140,17 @@ export class DocumentService {
     if (!document) {
       throw new Error('Document not found');
     }
-    
+
+    // Idempotent: already processed? return the existing result (avoids
+    // duplicate AI calls and duplicate ledger posts on re-extract).
+    if (document.status === 'processed' && document.extractedData) {
+      return {
+        status: 'success',
+        document_id: documentId,
+        extracted_data: document.extractedData,
+      };
+    }
+
     // Update status
     document.status = 'processing';
     this.documents.set(documentId, document);
@@ -93,6 +173,43 @@ export class DocumentService {
       document.processedAt = new Date();
       
       this.documents.set(documentId, document);
+
+      // Auto-post extracted invoices to the accounting ledger so finance is
+      // updated the moment a document is processed (Dr Expense / Dr GST / Cr AP).
+      if (document.documentType === 'invoice' && extractedData?.invoiceNumber) {
+        const amount = Number(extractedData.amount);
+        const total = Number(extractedData.totalAmount);
+        if (amount > 0 || total > 0) {
+          try {
+            const posted = await getAccountingService().postInvoiceFromExtraction({
+              ...extractedData,
+              documentId,
+            });
+            (document.metadata as any).postedJournalEntry = posted.id;
+            (document.metadata as any).posted = true;
+            this.documents.set(documentId, document);
+          } catch (err) {
+            console.warn(`⚠️  Auto-post of invoice ${extractedData.invoiceNumber} failed: ${err instanceof Error ? err.message : err}`);
+          }
+        }
+      }
+
+      // Mirror the extraction result to Supabase (best effort).
+      if (isSupabaseConfigured()) {
+        getSupabaseClient()
+          .from('documents')
+          .update({
+            status: 'processed',
+            extracted_data: extractedData,
+            metadata: document.metadata || null,
+            processed_at: new Date().toISOString(),
+          })
+          .eq('id', documentId)
+          .then(
+            ({ error }) => { if (error) console.error(`⚠️  Supabase document extract update failed: ${error.message}`); },
+            (err) => console.error(`⚠️  Supabase document extract update error: ${err instanceof Error ? err.message : err}`)
+          );
+      }
       
       return {
         status: 'success',
@@ -107,12 +224,69 @@ export class DocumentService {
   }
 
   private async performOCR(document: Document, extractionType?: string): Promise<any> {
-    // Mock OCR extraction - in production, integrate with:
-    // - AWS Textract
-    // - Google Cloud Vision API
-    // - Azure Form Recognizer
-    // - IRIS, Xero, or other accounting software OCR
-    
+    // Real extraction via OpenAI (vision for images, text model for PDFs/CSV)
+    // when OPENAI_API_KEY is set; otherwise fall back to simulated data so the
+    // flow stays testable without a key.
+    if (process.env.OPENAI_API_KEY) {
+      try {
+        const extracted = await this.extractWithAI(document, extractionType);
+        console.log(`🤖 AI extraction for ${document.fileName}: ${JSON.stringify(extracted).slice(0, 200)}`);
+        return extracted;
+      } catch (err) {
+        console.warn(`⚠️  AI extraction failed (falling back to sample): ${err instanceof Error ? err.message : err}`);
+      }
+    }
+
+    return this.mockExtraction(document, extractionType);
+  }
+
+  /** Structured data extraction via OpenAI (gpt-4o). */
+  private async extractWithAI(document: Document, extractionType?: string): Promise<any> {
+    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const instructions =
+      'You extract accounting data from business documents. Return ONLY valid JSON with any of these fields that apply: ' +
+      'vendor, vendorUen, customer, invoiceNumber, date (YYYY-MM-DD), dueDate, description, amount (excl. tax), gstRate (number), gstAmount, totalAmount, ' +
+      'lineItems (array of {description, quantity, unitPrice, amount}), bankName, accountNumber, statementDate, openingBalance, closingBalance, ' +
+      'transactions (array of {date, description, debit, credit}), category. ' +
+      'Money fields must be numbers, never strings. Omit fields that are not present in the document.';
+
+    let content: any;
+    const mime = document.mimeType || '';
+    const ext = (document.fileType || '').toLowerCase();
+
+    if (mime === 'application/pdf' || ext === 'pdf') {
+      const pdfParse = (await import('pdf-parse')).default;
+      const buf = Buffer.from(document.base64Content, 'base64');
+      const parsed = await pdfParse(buf);
+      const text = (parsed.text || '').slice(0, 20000);
+      content = [{ type: 'text', text: `${instructions}\n\nDOCUMENT TEXT:\n${text}` }];
+    } else if (['csv', 'xlsx', 'excel', 'txt', 'text'].includes(ext) || mime.startsWith('text/')) {
+      const text = Buffer.from(document.base64Content, 'base64').toString('utf-8').slice(0, 20000);
+      content = [{ type: 'text', text: `${instructions}\n\nDOCUMENT TEXT:\n${text}` }];
+    } else {
+      // Image → vision.
+      content = [
+        { type: 'text', text: instructions },
+        { type: 'image_url', image_url: { url: `data:${mime || 'image/jpeg'};base64,${document.base64Content}` } },
+      ];
+    }
+
+    const completion = await openai.chat.completions.create({
+      model: 'gpt-4o',
+      messages: [{ role: 'user', content }] as any,
+      response_format: { type: 'json_object' },
+      max_tokens: 1500,
+    });
+    const raw = completion.choices[0].message.content || '{}';
+    const parsed = JSON.parse(raw);
+    for (const key of ['amount', 'gstAmount', 'totalAmount', 'openingBalance', 'closingBalance', 'gstRate']) {
+      if (typeof parsed[key] === 'string') parsed[key] = parseFloat(parsed[key]);
+    }
+    return parsed;
+  }
+
+  /** Simulated extraction used only when no AI key is configured. */
+  private async mockExtraction(document: Document, extractionType?: string): Promise<any> {
     const mockData: Record<string, any> = {
       invoice: {
         vendor: 'ABC Supplies Pte Ltd',
@@ -186,6 +360,16 @@ export class DocumentService {
   }
 
   async deleteDocument(documentId: string): Promise<boolean> {
+    if (isSupabaseConfigured()) {
+      await getSupabaseClient()
+        .from('documents')
+        .delete()
+        .eq('id', documentId)
+        .then(
+          ({ error }) => { if (error) console.error(`⚠️  Supabase document delete failed: ${error.message}`); },
+          (err) => console.error(`⚠️  Supabase document delete error: ${err instanceof Error ? err.message : err}`)
+        );
+    }
     return this.documents.delete(documentId);
   }
 

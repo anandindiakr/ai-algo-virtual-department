@@ -103,20 +103,40 @@ export class CallMonitorService {
     });
   }
 
-  // Persist call to database
+  // Persist call to database. Never throws: a storage failure (e.g. Supabase
+  // unreachable) must not interrupt call cleanup or the Twilio status flow.
   async persistCall(callSid: string): Promise<void> {
     const call = this.activeCalls.get(callSid);
     if (call) {
-      await this.dbService.createCallLog({
-        callSid: call.callSid,
-        from: call.from,
-        to: call.to,
-        department: call.department,
-        status: call.status as any,
-        startTime: call.startTime,
-        transcript: call.transcript,
-        language: call.language,
-      });
+      try {
+        await this.dbService.createCallLog({
+          callSid: call.callSid,
+          from: call.from,
+          to: call.to,
+          department: call.department,
+          status: call.status as any,
+          startTime: call.startTime,
+          transcript: call.transcript,
+          language: call.language,
+        });
+      } catch (error) {
+        console.error('⚠️  Failed to persist call log:', error instanceof Error ? error.message : error);
+      }
     }
   }
+}
+
+// Singleton instance - created once with the shared WebSocketServer and the
+// shared DatabaseService so voice, SMS, dashboard and agents all observe the
+// same live state.
+let callMonitorService: CallMonitorService | null = null;
+
+export function getCallMonitorService(wss?: WebSocketServer, dbService?: DatabaseService): CallMonitorService {
+  if (!callMonitorService) {
+    callMonitorService = new CallMonitorService(
+      wss || new WebSocketServer({ noServer: true }),
+      dbService || new DatabaseService()
+    );
+  }
+  return callMonitorService;
 }

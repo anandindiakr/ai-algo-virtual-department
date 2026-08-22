@@ -108,7 +108,7 @@ export class RouterAgent extends BaseAgent {
     const response = await this.processMessage(message, context.sessionId, context);
     
     // Extract routing information from the response
-    const route = this.extractRouteFromResponse(response.response, context);
+    const route = this.extractRouteFromResponse(response, context);
     
     return {
       ...response,
@@ -116,7 +116,7 @@ export class RouterAgent extends BaseAgent {
     };
   }
 
-  private extractRouteFromResponse(response: string, context: any): RouteResult {
+  private extractRouteFromResponse(response: AgentResponse, context: any): RouteResult {
     // Default route
     let route: RouteResult = {
       department: 'reception',
@@ -126,8 +126,20 @@ export class RouterAgent extends BaseAgent {
       greeting: 'Hello, welcome to AI Algo.',
     };
 
-    // Try to extract department from response
-    const lowerResponse = response.toLowerCase();
+    // 1) Prefer the structured classify_and_route tool result when the LLM
+    //    called it — this is far more accurate than scanning reply text.
+    const classifyAction = (response.actions || []).find((a: any) => a.tool === 'classify_and_route');
+    const args = classifyAction?.args;
+    if (args?.intent && ['sales', 'support', 'finance', 'hr', 'reception'].includes(args.intent)) {
+      route.department = args.intent;
+      route.confidence = typeof args.confidence === 'number' ? args.confidence : 0.9;
+      route.summary = args.summary || route.summary;
+      route.language = args.language || context.language || 'en';
+      return route;
+    }
+
+    // 2) Fallback: keyword match on the reply text
+    const lowerResponse = response.response.toLowerCase();
     
     if (lowerResponse.includes('sales') || lowerResponse.includes('product') || lowerResponse.includes('demo')) {
       route.department = 'sales';
@@ -144,7 +156,7 @@ export class RouterAgent extends BaseAgent {
     }
 
     // Extract summary
-    const summaryMatch = response.match(/(?:about|regarding|for)\s+(.+?)(?:\.|\?|$)/i);
+    const summaryMatch = response.response.match(/(?:about|regarding|for)\s+(.+?)(?:\.|\?|$)/i);
     if (summaryMatch) {
       route.summary = summaryMatch[1].trim();
     }

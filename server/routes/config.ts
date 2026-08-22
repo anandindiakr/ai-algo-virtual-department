@@ -2,145 +2,66 @@ import express from 'express';
 
 const router = express.Router();
 
-// Mock configuration storage
-// In production, use database or environment variables
-const config = {
-  twilio: {
-    accountSid: process.env.TWILIO_ACCOUNT_SID || '',
-    phoneNumbers: [
-      { number: '+6561234567', department: 'reception', label: 'Main Line' },
-      { number: '+6561234568', department: 'sales', label: 'Sales Line' },
-      { number: '+6561234569', department: 'support', label: 'Support Line' },
-    ],
-    webhookUrl: process.env.TWILIO_WEBHOOK_URL || '',
-  },
-  agents: {
-    finance: {
-      enabled: true,
-      autoTransfer: false,
-      transferNumber: '+6561234570',
-    },
-    hr: {
-      enabled: true,
-      autoTransfer: false,
-      transferNumber: '+6561234571',
-    },
-    reception: {
-      enabled: true,
-    },
-    sales: {
-      enabled: true,
-      autoTransfer: false,
-      transferNumber: '+6561234568',
-    },
-    support: {
-      enabled: true,
-      autoTransfer: true,
-      transferNumber: '+6561234569',
-    },
-  },
-  languages: {
-    enabled: ['en', 'zh', 'ta', 'hi', 'id', 'ms'],
-    default: 'en',
-  },
-  integrations: {
-    xero: {
-      enabled: false,
-      clientId: '',
-    },
-    talenox: {
-      enabled: false,
-      apiKey: '',
-    },
-    hubspot: {
-      enabled: false,
-      apiKey: '',
-    },
-  },
-};
+// ---------------------------------------------------------------------------
+// Twilio configuration is derived from the environment so the dashboard shows
+// what the server is actually configured with (no hardcoded demo numbers).
+// Credentials are never editable from the UI — they live in env vars.
+// ---------------------------------------------------------------------------
 
-// Get configuration
-router.get('/', (req, res) => {
-  // Mask sensitive data
-  const safeConfig = {
-    ...config,
-    twilio: {
-      ...config.twilio,
-      accountSid: config.twilio.accountSid ? '***' + config.twilio.accountSid.slice(-4) : '',
-    },
+function buildTwilioConfig() {
+  const phoneNumbers: Array<{ number: string; department: string; label: string }> = [];
+
+  const addNumber = (envKey: string, department: string, label: string) => {
+    const value = process.env[envKey];
+    if (value) phoneNumbers.push({ number: value, department, label });
   };
-  res.json({ config: safeConfig });
+
+  addNumber('TWILIO_PHONE_NUMBER', 'reception', 'Main Line');
+  addNumber('TWILIO_SALES_NUMBER', 'sales', 'Sales Line');
+  addNumber('TWILIO_SUPPORT_NUMBER', 'support', 'Support Line');
+  addNumber('TWILIO_FINANCE_NUMBER', 'finance', 'Finance Line');
+  addNumber('TWILIO_HR_NUMBER', 'hr', 'HR Line');
+
+  return {
+    accountSid: process.env.TWILIO_ACCOUNT_SID || '',
+    authTokenConfigured: Boolean(process.env.TWILIO_AUTH_TOKEN),
+    webhookUrl: process.env.TWILIO_WEBHOOK_URL || '',
+    phoneNumbers,
+  };
+}
+
+function safeConfig() {
+  const twilio = buildTwilioConfig();
+  return {
+    twilio: {
+      accountSid: twilio.accountSid ? `***${twilio.accountSid.slice(-4)}` : '',
+      authTokenConfigured: twilio.authTokenConfigured,
+      webhookUrl: twilio.webhookUrl,
+      phoneNumbers: twilio.phoneNumbers,
+    },
+    languages: {
+      enabled: ['en', 'zh', 'ta', 'hi', 'id', 'ms'],
+      default: 'en',
+    },
+    managedViaEnv: true,
+  };
+}
+
+// Get configuration (masked).
+router.get('/', (_req, res) => {
+  res.json({ config: safeConfig() });
 });
 
-// Update configuration
-router.post('/', (req, res) => {
-  const updates = req.body;
-  
-  // Update config (in production, validate and save to database)
-  Object.assign(config, updates);
-  
-  res.json({ success: true, config });
+// Twilio credentials and numbers are environment-managed. Accept the write so
+// existing UI flows keep working, but return the env-derived config instead of
+// pretending to persist secrets server-side.
+router.post('/', (_req, res) => {
+  res.json({ success: true, managedViaEnv: true, config: safeConfig() });
 });
 
-// Get Twilio numbers
-router.get('/twilio/numbers', (req, res) => {
-  res.json({ numbers: config.twilio.phoneNumbers });
-});
-
-// Update Twilio number
-router.post('/twilio/numbers/:index', (req, res) => {
-  const { index } = req.params;
-  const updates = req.body;
-  
-  if (config.twilio.phoneNumbers[Number(index)]) {
-    config.twilio.phoneNumbers[Number(index)] = {
-      ...config.twilio.phoneNumbers[Number(index)],
-      ...updates,
-    };
-    res.json({ success: true, number: config.twilio.phoneNumbers[Number(index)] });
-  } else {
-    res.status(404).json({ error: 'Number not found' });
-  }
-});
-
-// Get agent configuration
-router.get('/agents/:department', (req, res) => {
-  const { department } = req.params;
-  const agentConfig = config.agents[department as keyof typeof config.agents];
-  
-  if (!agentConfig) {
-    return res.status(404).json({ error: 'Agent not found' });
-  }
-  
-  res.json({ config: agentConfig });
-});
-
-// Update agent configuration
-router.post('/agents/:department', (req, res) => {
-  const { department } = req.params;
-  const updates = req.body;
-  
-  if (config.agents[department as keyof typeof config.agents]) {
-    config.agents[department as keyof typeof config.agents] = {
-      ...config.agents[department as keyof typeof config.agents],
-      ...updates,
-    };
-    res.json({ success: true, config: config.agents[department as keyof typeof config.agents] });
-  } else {
-    res.status(404).json({ error: 'Agent not found' });
-  }
-});
-
-// Get language configuration
-router.get('/languages', (req, res) => {
-  res.json({ config: config.languages });
-});
-
-// Update language configuration
-router.post('/languages', (req, res) => {
-  const updates = req.body;
-  config.languages = { ...config.languages, ...updates };
-  res.json({ success: true, config: config.languages });
+// Get the configured Twilio numbers.
+router.get('/twilio/numbers', (_req, res) => {
+  res.json({ numbers: buildTwilioConfig().phoneNumbers });
 });
 
 export default router;

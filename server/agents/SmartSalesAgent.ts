@@ -946,6 +946,6 @@ export class SmartSalesAgent extends BaseAgent {
       return await salesService.escalateToSupport(args);
     }
     
-    return { status: 'error', message: `Unknown tool: ${toolName}` };
+    return super.executeTool(toolName, args, context);
   }
 }

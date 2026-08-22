@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useWebSocket } from '../contexts/WebSocketContext';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Phone, Ticket, Users, TrendingUp, Activity, Clock, Bot } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { Phone, Ticket, Users, TrendingUp, Activity, Clock, Bot, Building } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 
 interface Stats {
@@ -327,6 +327,40 @@ export default function Dashboard() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Inter-Department Communication Quick Access */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Building className="w-5 h-5" />
+            Department Hub — Live Communication
+          </CardTitle>
+          <CardDescription>
+            Send messages, ask for clarity, and collaborate across departments in real time
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            {[
+              { icon: '💰', name: 'Finance', dept: 'finance' },
+              { icon: '👥', name: 'HR', dept: 'hr' },
+              { icon: '📈', name: 'Sales', dept: 'sales' },
+              { icon: '🎧', name: 'Support', dept: 'support' },
+              { icon: '📞', name: 'Reception', dept: 'reception' },
+              { icon: '⚙️', name: 'Operations', dept: 'operations' },
+            ].map((d) => (
+              <div
+                key={d.dept}
+                className="flex flex-col items-center gap-2 p-4 rounded-lg bg-accent/50 hover:bg-accent cursor-pointer transition-colors border border-transparent hover:border-primary/20"
+                onClick={() => window.location.href = '/departments'}
+              >
+                <span className="text-2xl">{d.icon}</span>
+                <span className="text-sm font-medium">{d.name}</span>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Bottom Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

@@ -24,17 +24,90 @@ export interface AgentResponse {
   language: string;
 }
 
+// Every department agent can ask for a human to take over when a customer is
+// frustrated, confused, or explicitly asks to speak to a person.
+const ESCALATE_TO_HUMAN_TOOL = {
+  type: 'function',
+  function: {
+    name: 'escalate_to_human',
+    description:
+      'Escalate the conversation to a human team member. Use when the customer is frustrated, angry, requests to speak to a real person, or the situation is urgent or sensitive. A human will follow up with the full context.',
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', description: 'Why this needs a human' },
+        customer: { type: 'string', description: 'Customer name if known' },
+        contact: { type: 'string', description: 'Best contact (phone/email) for follow-up' },
+      },
+      required: ['reason'],
+    },
+  },
+};
+
+// Every department agent can consult another department live. This is what
+// makes the departments work as one organisation: e.g. Sales asks Finance
+// about an invoice status, or Reception asks HR for a policy, mid-conversation.
+const CONSULT_DEPARTMENT_TOOL = {
+  type: 'function',
+  function: {
+    name: 'consult_department',
+    description:
+      'Ask another department (sales, support, finance, hr, reception) for the information needed to answer the customer. Use this whenever the request touches another team, e.g. Sales asking Finance about an invoice or payment, or Reception asking HR about a policy or leave.',
+    parameters: {
+      type: 'object',
+      properties: {
+        department: {
+          type: 'string',
+          enum: ['sales', 'support', 'finance', 'hr', 'reception'],
+        },
+        question: { type: 'string', description: 'The specific question for that department' },
+      },
+      required: ['department', 'question'],
+    },
+  },
+};
+
 export abstract class BaseAgent {
-  protected openai: OpenAI;
+  protected openai: OpenAI | null;
   protected config: AgentConfig;
   protected conversationHistory: Map<string, AgentMessage[]>;
+  private customSystemPrompt: string | null = null;
 
   constructor(config: AgentConfig) {
-    this.config = config;
-    this.openai = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
-    });
+    this.config = {
+      ...config,
+      // Every agent gains the shared cross-department consultation and
+      // human-handoff tools.
+      tools: [...(config.tools || []), CONSULT_DEPARTMENT_TOOL, ESCALATE_TO_HUMAN_TOOL],
+    };
+    // Created lazily so the server can boot without OPENAI_API_KEY set;
+    // requests return a friendly error until a key is configured.
+    this.openai = null;
     this.conversationHistory = new Map();
+  }
+
+  /** Override the built-in system prompt (used by the Prompt Editor). */
+  setSystemPrompt(prompt: string | null): void {
+    this.customSystemPrompt = prompt;
+  }
+
+  /** The system prompt actually in use (custom override or the built-in default). */
+  getEffectiveSystemPrompt(): string {
+    return this.customSystemPrompt || this.config.systemPrompt;
+  }
+
+  /** The built-in system prompt for this agent. */
+  getDefaultSystemPrompt(): string {
+    return this.config.systemPrompt;
+  }
+
+  protected getOpenAI(): OpenAI {
+    if (!this.openai) {
+      this.openai = new OpenAI({
+        apiKey: process.env.OPENAI_API_KEY || 'missing',
+      });
+    }
+    return this.openai;
   }
 
   abstract handleIntent(intent: string, context: any): Promise<AgentResponse>;
@@ -51,7 +124,7 @@ export abstract class BaseAgent {
     if (history.length === 0) {
       history.push({
         role: 'system',
-        content: this.config.systemPrompt,
+        content: this.getEffectiveSystemPrompt(),
       });
     }
 
@@ -62,8 +135,17 @@ export abstract class BaseAgent {
     });
 
     try {
+      if (!process.env.OPENAI_API_KEY) {
+        console.warn('OPENAI_API_KEY is not set - agent cannot respond');
+        return {
+          response: "I'm sorry, the AI service is not configured yet. Please set the OpenAI API key and try again.",
+          actions: [],
+          language: 'en',
+        };
+      }
+
       // Call OpenAI with function calling
-      const completion = await this.openai.chat.completions.create({
+      const completion = await this.getOpenAI().chat.completions.create({
         model: 'gpt-4o',
         messages: history as any,
         tools: this.config.tools,
@@ -85,8 +167,9 @@ export abstract class BaseAgent {
       const actions: any[] = [];
       if (assistantMessage.tool_calls && assistantMessage.tool_calls.length > 0) {
         for (const toolCall of assistantMessage.tool_calls) {
-          const functionName = toolCall.function.name;
-          const functionArgs = JSON.parse(toolCall.function.arguments);
+          const call = toolCall as any;
+          const functionName = call.function.name;
+          const functionArgs = JSON.parse(call.function.arguments);
           
           // Execute the tool
           const result = await this.executeTool(functionName, functionArgs, context);
@@ -100,12 +183,12 @@ export abstract class BaseAgent {
           history.push({
             role: 'tool',
             content: JSON.stringify(result),
-            tool_call_id: toolCall.id,
+            tool_call_id: call.id,
           });
         }
 
         // Get final response after tool execution
-        const finalCompletion = await this.openai.chat.completions.create({
+        const finalCompletion = await this.getOpenAI().chat.completions.create({
           model: 'gpt-4o',
           messages: history as any,
           temperature: 0.7,
@@ -151,8 +234,49 @@ export abstract class BaseAgent {
     args: any,
     context: any
   ): Promise<any> {
-    // Override in subclasses
-    return { status: 'success', message: 'Tool executed' };
+    switch (toolName) {
+      case 'consult_department': {
+        // Live cross-department handoff: ask the target department's agent and
+        // return its answer so this agent can relay it to the customer.
+        const { getAgentManager } = await import('./AgentManager');
+        const department = String(args?.department || '');
+        const question = String(args?.question || '');
+        if (!department || !question) {
+          return { status: 'error', message: 'consult_department requires department and question' };
+        }
+        const target = getAgentManager().getAgent(department as any);
+        if (!target) {
+          return { status: 'error', message: `Unknown department: ${department}` };
+        }
+        const result = await target.handleIntent(question, {
+          ...(context || {}),
+          sessionId: `${context?.sessionId || 'consult'}:consult:${department}`,
+        });
+        return {
+          status: 'success',
+          department,
+          answer: result.response,
+        };
+      }
+      case 'escalate_to_human': {
+        const { createEscalation } = await import('../services/escalationService');
+        const esc = await createEscalation({
+          fromName: args?.customer || args?.name || context?.phoneNumber || 'caller',
+          department: this.config.department,
+          reason: String(args?.reason || 'Customer requested to speak to a person'),
+          contact: args?.contact || context?.phoneNumber || context?.email,
+          sessionId: context?.sessionId,
+        });
+        return {
+          status: 'success',
+          escalationId: esc.id,
+          message: 'Escalated to a human agent. They will follow up shortly.',
+        };
+      }
+      default:
+        // Override in subclasses
+        return { status: 'success', message: 'Tool executed' };
+    }
   }
 
   protected detectLanguage(text: string): string {

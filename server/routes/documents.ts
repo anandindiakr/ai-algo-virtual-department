@@ -1,12 +1,18 @@
 import express from 'express';
 import { getDocumentService } from '../services/documentService';
+import { logAudit } from '../services/auditService';
 
 const router = express.Router();
 const documentService = getDocumentService();
 
+// Wait for the Supabase load before serving documents so the first request
+// never answers with an empty list while rows are still being fetched.
+const ensureReady = () => documentService.ensureReady();
+
 // Upload a document
 router.post('/upload', async (req, res) => {
   try {
+    await ensureReady();
     const { file_name, file_type, document_type, base64_content, uploaded_by } = req.body;
     
     if (!file_name || !file_type || !document_type || !base64_content) {
@@ -21,6 +27,14 @@ router.post('/upload', async (req, res) => {
       document_type,
       base64_content,
       uploaded_by,
+    });
+
+    void logAudit({
+      actor: (req as any).user?.username || uploaded_by || 'admin',
+      action: 'document_upload',
+      entityType: 'document',
+      entityId: document.id,
+      details: { fileName: document.fileName, documentType: document.documentType },
     });
     
     res.json({
@@ -42,6 +56,7 @@ router.post('/upload', async (req, res) => {
 // Extract data from document (OCR)
 router.post('/extract/:documentId', async (req, res) => {
   try {
+    await ensureReady();
     const { documentId } = req.params;
     const { extraction_type } = req.body;
     
@@ -56,6 +71,7 @@ router.post('/extract/:documentId', async (req, res) => {
 // List documents
 router.get('/', async (req, res) => {
   try {
+    await ensureReady();
     const { category, date_from, date_to } = req.query;
     
     const documents = await documentService.listDocuments(
@@ -85,6 +101,7 @@ router.get('/', async (req, res) => {
 // Get document summary
 router.get('/summary', async (req, res) => {
   try {
+    await ensureReady();
     const summary = await documentService.generateDocumentSummary();
     res.json(summary);
   } catch (error) {
@@ -96,6 +113,7 @@ router.get('/summary', async (req, res) => {
 // Get single document
 router.get('/:documentId', async (req, res) => {
   try {
+    await ensureReady();
     const { documentId } = req.params;
     const document = await documentService.getDocument(documentId);
     
@@ -128,12 +146,20 @@ router.get('/:documentId', async (req, res) => {
 // Delete document
 router.delete('/:documentId', async (req, res) => {
   try {
+    await ensureReady();
     const { documentId } = req.params;
     const deleted = await documentService.deleteDocument(documentId);
     
     if (!deleted) {
       return res.status(404).json({ error: 'Document not found' });
     }
+
+    void logAudit({
+      actor: (req as any).user?.username || 'admin',
+      action: 'document_delete',
+      entityType: 'document',
+      entityId: documentId,
+    });
     
     res.json({ success: true, message: 'Document deleted' });
   } catch (error) {
@@ -145,6 +171,7 @@ router.delete('/:documentId', async (req, res) => {
 // Validate GST document
 router.post('/:documentId/validate-gst', async (req, res) => {
   try {
+    await ensureReady();
     const { documentId } = req.params;
     const result = await documentService.processGSTDocument(documentId);
     res.json(result);
@@ -157,6 +184,7 @@ router.post('/:documentId/validate-gst', async (req, res) => {
 // Get documents by type
 router.get('/type/:documentType', async (req, res) => {
   try {
+    await ensureReady();
     const { documentType } = req.params;
     const documents = await documentService.getDocumentsByType(documentType);
     

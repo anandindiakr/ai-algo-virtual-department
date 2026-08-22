@@ -781,6 +781,6 @@ export class SmartReceptionistAgent extends BaseAgent {
       return await receptionService.getReceptionStats(args.period, args.metric);
     }
     
-    return { status: 'error', message: `Unknown tool: ${toolName}` };
+    return super.executeTool(toolName, args, context);
   }
 }

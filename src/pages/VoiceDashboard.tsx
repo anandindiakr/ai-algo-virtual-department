@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -6,28 +6,28 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { 
-  Phone, 
-  PhoneCall, 
+import {
+  Phone,
+  PhoneCall,
   PhoneOff,
   Volume2,
   MessageSquare,
   Clock,
-  TrendingUp,
   BarChart3,
   Headphones,
   Radio,
   Activity,
-  Play,
-  Pause,
+  Save,
+  Loader2,
   Download,
   RefreshCw,
   PhoneForwarded,
   PhoneIncoming,
-  Voicemail,
   CheckCircle,
-  XCircle
+  XCircle,
+  Info,
 } from 'lucide-react';
+import { useWebSocket } from '../contexts/WebSocketContext';
 import { toast } from 'sonner';
 
 interface Call {
@@ -35,212 +35,174 @@ interface Call {
   from: string;
   to: string;
   department: string;
-  status: 'incoming' | 'active' | 'on-hold' | 'transferred' | 'completed' | 'failed';
+  status: string;
   startTime: string;
-  duration: number;
+  duration?: number;
   language: string;
-  transcript: Array<{ speaker: 'caller' | 'ai'; text: string; timestamp: string }>;
+  transcript: Array<{ speaker: string; text: string; timestamp: string }>;
 }
 
-interface CallStats {
-  totalCalls: number;
-  activeCalls: number;
-  completedCalls: number;
-  failedCalls: number;
-  avgDuration: number;
-  totalDuration: number;
+interface TwilioNumber {
+  number: string;
+  department: string;
+  label: string;
 }
 
-interface DailyStats {
-  date: string;
-  calls: number;
-  duration: number;
-  avgDuration: number;
+const DEPARTMENT_COLORS: Record<string, string> = {
+  sales: 'bg-green-500/10 text-green-500',
+  support: 'bg-blue-500/10 text-blue-500',
+  finance: 'bg-amber-500/10 text-amber-500',
+  hr: 'bg-pink-500/10 text-pink-500',
+  reception: 'bg-purple-500/10 text-purple-500',
+};
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  en: 'English',
+  zh: 'Chinese',
+  ta: 'Tamil',
+  hi: 'Hindi',
+  id: 'Indonesian',
+  ms: 'Malay',
+};
+
+function capitalize(value: string): string {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : 'Unknown';
+}
+
+function formatDuration(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function formatPhoneNumber(number: string): string {
+  if (number.startsWith('+65')) {
+    return `+65 ${number.slice(3, 6)} ${number.slice(6, 10)}`;
+  }
+  return number;
+}
+
+function computeStats(logs: Call[]) {
+  const total = logs.length;
+  const completed = logs.filter((c) => c.status === 'completed').length;
+  const transferred = logs.filter((c) => c.status === 'transferred').length;
+  const failed = logs.filter((c) => ['failed', 'busy', 'no-answer', 'canceled'].includes(c.status)).length;
+  const durations = logs.filter((c) => typeof c.duration === 'number' && c.duration > 0).map((c) => c.duration as number);
+  const avgDuration = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : 0;
+  const successRate = total > 0 ? Math.round((completed / total) * 100) : 0;
+  return { total, completed, transferred, failed, avgDuration, successRate };
+}
+
+function computeDistribution(logs: Call[]) {
+  const departments = ['sales', 'support', 'finance', 'hr', 'reception'].map((dept) => {
+    const count = logs.filter((c) => c.department === dept).length;
+    return { name: capitalize(dept), count, pct: logs.length ? Math.round((count / logs.length) * 100) : 0 };
+  });
+
+  const langCodes = Object.keys(LANGUAGE_LABELS);
+  const languages = langCodes.map((code) => {
+    const count = logs.filter((c) => c.language === code).length;
+    return { name: LANGUAGE_LABELS[code], count, pct: logs.length ? Math.round((count / logs.length) * 100) : 0 };
+  });
+  const otherCount = logs.filter((c) => c.language && !langCodes.includes(c.language)).length;
+  if (otherCount > 0) {
+    languages.push({ name: 'Other', count: otherCount, pct: logs.length ? Math.round((otherCount / logs.length) * 100) : 0 });
+  }
+
+  const resolved = logs.filter((c) => c.status === 'completed').length;
+  const transferred = logs.filter((c) => c.status === 'transferred').length;
+  const missed = logs.filter((c) => ['no-answer', 'busy', 'failed', 'canceled'].includes(c.status)).length;
+  const other = logs.length - resolved - transferred - missed;
+  const outcomes = [
+    { name: 'Resolved', count: resolved, pct: logs.length ? Math.round((resolved / logs.length) * 100) : 0 },
+    { name: 'Transferred', count: transferred, pct: logs.length ? Math.round((transferred / logs.length) * 100) : 0 },
+    { name: 'Missed', count: missed, pct: logs.length ? Math.round((missed / logs.length) * 100) : 0 },
+    { name: 'Other', count: other, pct: logs.length ? Math.round((other / logs.length) * 100) : 0 },
+  ];
+
+  return { departments, languages, outcomes };
 }
 
 export default function VoiceDashboard() {
   const [activeTab, setActiveTab] = useState('live');
-  const [activeCalls, setActiveCalls] = useState<Call[]>([]);
   const [callHistory, setCallHistory] = useState<Call[]>([]);
-  const [callStats, setCallStats] = useState<CallStats>({
-    totalCalls: 0,
-    activeCalls: 0,
-    completedCalls: 0,
-    failedCalls: 0,
-    avgDuration: 0,
-    totalDuration: 0,
-  });
-  const [dailyStats, setDailyStats] = useState<DailyStats[]>([]);
   const [selectedCall, setSelectedCall] = useState<Call | null>(null);
   const [isTranscriptOpen, setIsTranscriptOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
-  const wsRef = useRef<WebSocket | null>(null);
+  const [numbers, setNumbers] = useState<TwilioNumber[]>([]);
+  const [greeting, setGreeting] = useState('');
+  const [greetingSaving, setGreetingSaving] = useState(false);
 
-  // Connect to WebSocket for real-time updates
+  const { activeCalls: liveCalls } = useWebSocket();
+
+  const stats = useMemo(() => computeStats(callHistory), [callHistory]);
+  const distribution = useMemo(() => computeDistribution(callHistory), [callHistory]);
+
+  const receptionLine = numbers.find((n) => n.department === 'reception')?.number || '';
+
   useEffect(() => {
-    const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
-    wsRef.current = new WebSocket(wsUrl);
-
-    wsRef.current.onopen = () => {
-      console.log('WebSocket connected');
-      toast.success('Connected to call monitoring');
-    };
-
-    wsRef.current.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      
-      if (data.type === 'init') {
-        setActiveCalls(data.data.activeCalls || []);
-      } else if (data.type === 'call_update') {
-        updateCall(data.data);
-      } else if (data.type === 'call_ended') {
-        removeCall(data.data.callSid);
-      } else if (data.type === 'transcript') {
-        updateTranscript(data.data);
-      }
-    };
-
-    wsRef.current.onclose = () => {
-      console.log('WebSocket disconnected');
-      toast.error('Disconnected from call monitoring');
-    };
-
-    wsRef.current.onerror = (error) => {
-      console.error('WebSocket error:', error);
-      toast.error('Connection error');
-    };
-
-    return () => {
-      wsRef.current?.close();
-    };
-  }, []);
-
-  // Fetch initial data
-  useEffect(() => {
-    fetchActiveCalls();
     fetchCallHistory();
-    fetchCallStats();
-    fetchDailyStats();
-
-    // Refresh every 10 seconds
-    const interval = setInterval(() => {
-      fetchActiveCalls();
-      fetchCallStats();
-    }, 10000);
-
-    return () => clearInterval(interval);
+    fetchConfig();
+    fetchGreeting();
   }, []);
-
-  const fetchActiveCalls = async () => {
-    try {
-      const response = await fetch('/api/twilio/active-calls');
-      const data = await response.json();
-      if (data.calls) {
-        setActiveCalls(data.calls);
-      }
-    } catch (error) {
-      console.error('Error fetching active calls:', error);
-    }
-  };
 
   const fetchCallHistory = async () => {
     try {
-      // This would fetch from your database
-      const mockHistory: Call[] = [
-        {
-          callSid: 'CA001',
-          from: '+6591234567',
-          to: '+6512345678',
-          department: 'sales',
-          status: 'completed',
-          startTime: new Date(Date.now() - 3600000).toISOString(),
-          duration: 245,
-          language: 'en',
-          transcript: [
-            { speaker: 'ai', text: 'Thank you for calling AI Algo. How may I help you?', timestamp: new Date().toISOString() },
-            { speaker: 'caller', text: 'I want to know about AI Receptionist pricing', timestamp: new Date().toISOString() },
-            { speaker: 'ai', text: 'Our AI Receptionist starts at $299 per month. Would you like a demo?', timestamp: new Date().toISOString() },
-          ],
-        },
-        {
-          callSid: 'CA002',
-          from: '+6598765432',
-          to: '+6512345678',
-          department: 'support',
-          status: 'completed',
-          startTime: new Date(Date.now() - 7200000).toISOString(),
-          duration: 180,
-          language: 'en',
-          transcript: [],
-        },
-      ];
-      setCallHistory(mockHistory);
+      const response = await fetch('/api/logs/calls?limit=200');
+      const data = await response.json();
+      if (data.logs) setCallHistory(data.logs);
     } catch (error) {
       console.error('Error fetching call history:', error);
     }
   };
 
-  const fetchCallStats = async () => {
+  const fetchConfig = async () => {
     try {
-      // Mock stats - replace with actual API
-      setCallStats({
-        totalCalls: 156,
-        activeCalls: activeCalls.length,
-        completedCalls: 148,
-        failedCalls: 8,
-        avgDuration: 187,
-        totalDuration: 29172,
+      const response = await fetch('/api/config');
+      const data = await response.json();
+      if (data.config?.twilio?.phoneNumbers) {
+        setNumbers(data.config.twilio.phoneNumbers);
+      }
+    } catch (error) {
+      console.error('Error fetching config:', error);
+    }
+  };
+
+  const fetchGreeting = async () => {
+    try {
+      const response = await fetch('/api/prompts/reception');
+      const data = await response.json();
+      if (data.prompt?.greeting) setGreeting(data.prompt.greeting);
+    } catch (error) {
+      console.error('Error fetching greeting:', error);
+    }
+  };
+
+  const saveGreeting = async () => {
+    if (!greeting.trim()) {
+      toast.error('Greeting cannot be empty');
+      return;
+    }
+    setGreetingSaving(true);
+    try {
+      const response = await fetch('/api/prompts/reception', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ greeting }),
       });
-    } catch (error) {
-      console.error('Error fetching call stats:', error);
-    }
-  };
-
-  const fetchDailyStats = async () => {
-    try {
-      // Mock daily stats
-      const mockDaily: DailyStats[] = [
-        { date: '2024-12-16', calls: 25, duration: 4675, avgDuration: 187 },
-        { date: '2024-12-15', calls: 32, duration: 6144, avgDuration: 192 },
-        { date: '2024-12-14', calls: 28, duration: 5096, avgDuration: 182 },
-        { date: '2024-12-13', calls: 35, duration: 6825, avgDuration: 195 },
-        { date: '2024-12-12', calls: 22, duration: 3960, avgDuration: 180 },
-        { date: '2024-12-11', calls: 30, duration: 5700, avgDuration: 190 },
-        { date: '2024-12-10', calls: 26, duration: 4732, avgDuration: 182 },
-      ];
-      setDailyStats(mockDaily);
-    } catch (error) {
-      console.error('Error fetching daily stats:', error);
-    }
-  };
-
-  const updateCall = (callData: Call) => {
-    setActiveCalls(prev => {
-      const index = prev.findIndex(c => c.callSid === callData.callSid);
-      if (index >= 0) {
-        const updated = [...prev];
-        updated[index] = { ...updated[index], ...callData };
-        return updated;
+      if (response.ok) {
+        toast.success('Greeting saved — new callers will hear it');
+      } else {
+        const data = await response.json().catch(() => ({}));
+        toast.error(data.error || 'Failed to save greeting');
       }
-      return [...prev, callData];
-    });
-  };
-
-  const removeCall = (callSid: string) => {
-    setActiveCalls(prev => prev.filter(c => c.callSid !== callSid));
-  };
-
-  const updateTranscript = (data: { callSid: string; transcript: any[] }) => {
-    setActiveCalls(prev => {
-      const index = prev.findIndex(c => c.callSid === data.callSid);
-      if (index >= 0) {
-        const updated = [...prev];
-        updated[index].transcript = data.transcript;
-        return updated;
-      }
-      return prev;
-    });
+    } catch (error) {
+      console.error('Error saving greeting:', error);
+      toast.error('Failed to save greeting');
+    } finally {
+      setGreetingSaving(false);
+    }
   };
 
   const handleHangup = async (callSid: string) => {
@@ -250,10 +212,8 @@ export default function VoiceDashboard() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ callSid }),
       });
-      
       if (response.ok) {
         toast.success('Call ended');
-        removeCall(callSid);
       } else {
         toast.error('Failed to end call');
       }
@@ -270,7 +230,6 @@ export default function VoiceDashboard() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ callSid, department }),
       });
-      
       if (response.ok) {
         toast.success(`Call transferred to ${department}`);
       } else {
@@ -286,88 +245,93 @@ export default function VoiceDashboard() {
     try {
       const response = await fetch(`/api/twilio/transcript/${call.callSid}`);
       const data = await response.json();
-      
-      setSelectedCall({
-        ...call,
-        transcript: data.transcript || call.transcript,
-      });
-      setIsTranscriptOpen(true);
+      setSelectedCall({ ...call, transcript: data.transcript || call.transcript });
     } catch (error) {
       console.error('Error fetching transcript:', error);
       setSelectedCall(call);
-      setIsTranscriptOpen(true);
     }
+    setIsTranscriptOpen(true);
   };
 
-  const formatDuration = (seconds: number): string => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  const exportReport = () => {
+    if (callHistory.length === 0) {
+      toast.error('No call history to export');
+      return;
+    }
+    const rows = [
+      ['start_time', 'from', 'to', 'department', 'status', 'duration_sec', 'language'].join(','),
+      ...callHistory.map((c) =>
+        [
+          new Date(c.startTime).toISOString(),
+          c.from,
+          c.to,
+          c.department,
+          c.status,
+          c.duration ?? '',
+          c.language,
+        ].join(',')
+      ),
+    ];
+    const csv = rows.join('\n');
+    const link = document.createElement('a');
+    link.setAttribute('href', `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`);
+    link.setAttribute('download', `voice-calls-${new Date().toISOString().split('T')[0]}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    toast.success('Call history exported');
   };
 
-  const formatPhoneNumber = (number: string): string => {
-    if (number.startsWith('+65')) {
-      return `+65 ${number.slice(3, 6)} ${number.slice(6, 10)}`;
-    }
-    return number;
-  };
+  const filteredHistory = callHistory.filter((call) => {
+    const matchesSearch =
+      call.from.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      call.department.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      call.status.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesFilter = statusFilter === 'all' || call.status === statusFilter;
+    return matchesSearch && matchesFilter;
+  });
 
   const getStatusBadge = (status: string) => {
     const configs: Record<string, { color: string; icon: any }> = {
       incoming: { color: 'bg-blue-500/10 text-blue-500', icon: PhoneIncoming },
       active: { color: 'bg-green-500/10 text-green-500', icon: PhoneCall },
-      'on-hold': { color: 'bg-amber-500/10 text-amber-500', icon: Pause },
+      'on-hold': { color: 'bg-amber-500/10 text-amber-500', icon: Volume2 },
       transferred: { color: 'bg-purple-500/10 text-purple-500', icon: PhoneForwarded },
       completed: { color: 'bg-gray-500/10 text-gray-500', icon: CheckCircle },
       failed: { color: 'bg-red-500/10 text-red-500', icon: XCircle },
     };
-    
-    const config = configs[status] || configs.completed;
+    const config = configs[status || ''] || configs.completed;
     const Icon = config.icon;
-    
     return (
       <Badge className={config.color}>
         <Icon className="w-3 h-3 mr-1" />
-        {status.charAt(0).toUpperCase() + status.slice(1)}
+        {capitalize(status)}
       </Badge>
     );
   };
 
-  const getDepartmentBadge = (department: string) => {
-    const colors: Record<string, string> = {
-      sales: 'bg-green-500/10 text-green-500',
-      support: 'bg-blue-500/10 text-blue-500',
-      finance: 'bg-amber-500/10 text-amber-500',
-      hr: 'bg-pink-500/10 text-pink-500',
-      reception: 'bg-purple-500/10 text-purple-500',
-    };
-    
-    return (
-      <Badge className={colors[department] || 'bg-gray-500/10'}>
-        {department.charAt(0).toUpperCase() + department.slice(1)}
-      </Badge>
-    );
-  };
+  const getDepartmentBadge = (department?: string) => (
+    <Badge className={DEPARTMENT_COLORS[department || ''] || 'bg-gray-500/10 text-gray-500'}>
+      {capitalize(department || 'Unknown')}
+    </Badge>
+  );
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold flex items-center gap-3">
             <Headphones className="w-8 h-8" />
             Voice Call Monitoring
           </h1>
-          <p className="text-muted-foreground mt-1">
-            Real-time monitoring of AI Receptionist voice calls
-          </p>
+          <p className="text-muted-foreground mt-1">Real-time monitoring of AI Receptionist voice calls</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={fetchActiveCalls}>
+          <Button variant="outline" onClick={() => { fetchCallHistory(); fetchConfig(); fetchGreeting(); }}>
             <RefreshCw className="w-4 h-4 mr-2" />
             Refresh
           </Button>
-          <Button variant="outline">
+          <Button variant="outline" onClick={exportReport}>
             <Download className="w-4 h-4 mr-2" />
             Export
           </Button>
@@ -381,15 +345,13 @@ export default function VoiceDashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-muted-foreground">Active Calls</p>
-                <p className="text-3xl font-bold">{callStats.activeCalls}</p>
+                <p className="text-3xl font-bold">{liveCalls.length}</p>
               </div>
               <div className="w-12 h-12 bg-green-500/10 rounded-lg flex items-center justify-center">
                 <PhoneCall className="w-6 h-6 text-green-500" />
               </div>
             </div>
-            <p className="text-xs text-muted-foreground mt-2">
-              Currently on the line
-            </p>
+            <p className="text-xs text-muted-foreground mt-2">Currently on the line</p>
           </CardContent>
         </Card>
 
@@ -397,19 +359,14 @@ export default function VoiceDashboard() {
           <CardContent className="p-6">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm text-muted-foreground">Total Calls Today</p>
-                <p className="text-3xl font-bold">{callStats.totalCalls}</p>
+                <p className="text-sm text-muted-foreground">Total Calls</p>
+                <p className="text-3xl font-bold">{stats.total}</p>
               </div>
               <div className="w-12 h-12 bg-blue-500/10 rounded-lg flex items-center justify-center">
                 <Phone className="w-6 h-6 text-blue-500" />
               </div>
             </div>
-            <p className="text-xs text-muted-foreground mt-2">
-              <span className="text-green-500 flex items-center gap-1">
-                <TrendingUp className="w-3 h-3" />
-                +12% vs yesterday
-              </span>
-            </p>
+            <p className="text-xs text-muted-foreground mt-2">In recent call history</p>
           </CardContent>
         </Card>
 
@@ -418,15 +375,13 @@ export default function VoiceDashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-muted-foreground">Avg Duration</p>
-                <p className="text-3xl font-bold">{formatDuration(callStats.avgDuration)}</p>
+                <p className="text-3xl font-bold">{formatDuration(stats.avgDuration)}</p>
               </div>
               <div className="w-12 h-12 bg-amber-500/10 rounded-lg flex items-center justify-center">
                 <Clock className="w-6 h-6 text-amber-500" />
               </div>
             </div>
-            <p className="text-xs text-muted-foreground mt-2">
-              Per call average
-            </p>
+            <p className="text-xs text-muted-foreground mt-2">Per call average</p>
           </CardContent>
         </Card>
 
@@ -435,24 +390,19 @@ export default function VoiceDashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-muted-foreground">Success Rate</p>
-                <p className="text-3xl font-bold">
-                  {callStats.totalCalls > 0 
-                    ? Math.round((callStats.completedCalls / callStats.totalCalls) * 100) 
-                    : 0}%
-                </p>
+                <p className="text-3xl font-bold">{stats.successRate}%</p>
               </div>
               <div className="w-12 h-12 bg-purple-500/10 rounded-lg flex items-center justify-center">
                 <Activity className="w-6 h-6 text-purple-500" />
               </div>
             </div>
             <p className="text-xs text-muted-foreground mt-2">
-              {callStats.completedCalls} completed, {callStats.failedCalls} failed
+              {stats.completed} completed, {stats.failed} failed
             </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Main Content */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="grid grid-cols-4">
           <TabsTrigger value="live">
@@ -473,28 +423,28 @@ export default function VoiceDashboard() {
           </TabsTrigger>
         </TabsList>
 
-        {/* Live Calls Tab */}
+        {/* Live Calls */}
         <TabsContent value="live" className="space-y-4">
-          {activeCalls.length === 0 ? (
+          {liveCalls.length === 0 ? (
             <Card>
               <CardContent className="p-12 text-center">
                 <PhoneOff className="w-16 h-16 mx-auto text-muted-foreground mb-4" />
                 <h3 className="text-lg font-medium mb-2">No Active Calls</h3>
-                <p className="text-muted-foreground">
-                  When callers dial your Twilio number, they will appear here.
-                </p>
+                <p className="text-muted-foreground">When callers dial your Twilio number, they will appear here.</p>
                 <div className="mt-4 p-4 bg-muted rounded-lg text-left max-w-md mx-auto">
                   <p className="text-sm font-medium mb-2">Your Reception Line:</p>
-                  <p className="text-lg font-mono">+65 6123 4567</p>
+                  <p className="text-lg font-mono">{receptionLine || 'Not configured yet'}</p>
                   <p className="text-xs text-muted-foreground mt-2">
-                    Configure this in your Twilio dashboard
+                    {receptionLine
+                      ? 'Configured via TWILIO_PHONE_NUMBER in the environment.'
+                      : 'Set TWILIO_PHONE_NUMBER in your environment, then point it to the voice webhook in Twilio.'}
                   </p>
                 </div>
               </CardContent>
             </Card>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {activeCalls.map((call) => (
+              {liveCalls.map((call: Call) => (
                 <Card key={call.callSid} className="border-l-4 border-l-green-500">
                   <CardHeader className="pb-3">
                     <div className="flex items-center justify-between">
@@ -503,12 +453,8 @@ export default function VoiceDashboard() {
                           <PhoneCall className="w-5 h-5 text-green-500 animate-pulse" />
                         </div>
                         <div>
-                          <CardTitle className="text-base">
-                            {formatPhoneNumber(call.from)}
-                          </CardTitle>
-                          <CardDescription>
-                            {getDepartmentBadge(call.department)}
-                          </CardDescription>
+                          <CardTitle className="text-base">{formatPhoneNumber(call.from)}</CardTitle>
+                          <CardDescription>{getDepartmentBadge(call.department)}</CardDescription>
                         </div>
                       </div>
                       {getStatusBadge(call.status)}
@@ -516,46 +462,32 @@ export default function VoiceDashboard() {
                   </CardHeader>
                   <CardContent>
                     <div className="space-y-4">
-                      {/* Call Info */}
                       <div className="grid grid-cols-3 gap-4 text-sm">
                         <div>
                           <p className="text-muted-foreground">Duration</p>
-                          <p className="font-medium font-mono">
-                            {formatDuration(call.duration || 0)}
-                          </p>
+                          <p className="font-medium font-mono">{formatDuration(call.duration || 0)}</p>
                         </div>
                         <div>
                           <p className="text-muted-foreground">Language</p>
-                          <p className="font-medium uppercase">{call.language}</p>
+                          <p className="font-medium uppercase">{call.language || 'en'}</p>
                         </div>
                         <div>
                           <p className="text-muted-foreground">Call ID</p>
-                          <p className="font-medium font-mono text-xs">
-                            {call.callSid.slice(-8)}
-                          </p>
+                          <p className="font-medium font-mono text-xs">{call.callSid.slice(-8)}</p>
                         </div>
                       </div>
 
-                      {/* Live Transcript */}
                       {call.transcript && call.transcript.length > 0 && (
                         <div className="bg-muted rounded-lg p-3">
-                          <p className="text-xs font-medium text-muted-foreground mb-2">
-                            Live Transcript
-                          </p>
+                          <p className="text-xs font-medium text-muted-foreground mb-2">Live Transcript</p>
                           <ScrollArea className="h-24">
                             <div className="space-y-2">
                               {call.transcript.slice(-3).map((entry, idx) => (
                                 <div key={idx} className="text-sm">
-                                  <span className={
-                                    entry.speaker === 'ai' 
-                                      ? 'text-blue-500 font-medium' 
-                                      : 'text-green-500 font-medium'
-                                  }>
+                                  <span className={entry.speaker === 'ai' ? 'text-blue-500 font-medium' : 'text-green-500 font-medium'}>
                                     {entry.speaker === 'ai' ? 'AI: ' : 'Caller: '}
                                   </span>
-                                  <span className="text-muted-foreground">
-                                    {entry.text}
-                                  </span>
+                                  <span className="text-muted-foreground">{entry.text}</span>
                                 </div>
                               ))}
                             </div>
@@ -563,29 +495,16 @@ export default function VoiceDashboard() {
                         </div>
                       )}
 
-                      {/* Actions */}
                       <div className="flex gap-2">
-                        <Button 
-                          variant="outline" 
-                          size="sm"
-                          onClick={() => viewTranscript(call)}
-                        >
+                        <Button variant="outline" size="sm" onClick={() => viewTranscript(call)}>
                           <MessageSquare className="w-4 h-4 mr-2" />
                           View Transcript
                         </Button>
-                        <Button 
-                          variant="outline" 
-                          size="sm"
-                          onClick={() => handleTransfer(call.callSid, 'sales')}
-                        >
+                        <Button variant="outline" size="sm" onClick={() => handleTransfer(call.callSid, 'sales')}>
                           <PhoneForwarded className="w-4 h-4 mr-2" />
                           Transfer
                         </Button>
-                        <Button 
-                          variant="destructive" 
-                          size="sm"
-                          onClick={() => handleHangup(call.callSid)}
-                        >
+                        <Button variant="destructive" size="sm" onClick={() => handleHangup(call.callSid)}>
                           <PhoneOff className="w-4 h-4 mr-2" />
                           End Call
                         </Button>
@@ -598,7 +517,7 @@ export default function VoiceDashboard() {
           )}
         </TabsContent>
 
-        {/* Call History Tab */}
+        {/* Call History */}
         <TabsContent value="history">
           <Card>
             <CardHeader>
@@ -638,82 +557,36 @@ export default function VoiceDashboard() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {callHistory.map((call) => (
-                    <TableRow key={call.callSid}>
-                      <TableCell>
-                        {new Date(call.startTime).toLocaleTimeString()}
-                      </TableCell>
-                      <TableCell className="font-mono">
-                        {formatPhoneNumber(call.from)}
-                      </TableCell>
-                      <TableCell>{getDepartmentBadge(call.department)}</TableCell>
-                      <TableCell>{formatDuration(call.duration)}</TableCell>
-                      <TableCell>{getStatusBadge(call.status)}</TableCell>
-                      <TableCell>
-                        <Button 
-                          variant="ghost" 
-                          size="sm"
-                          onClick={() => viewTranscript(call)}
-                        >
-                          <MessageSquare className="w-4 h-4" />
-                        </Button>
+                  {filteredHistory.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center py-8">
+                        <p className="text-muted-foreground">No calls found</p>
                       </TableCell>
                     </TableRow>
-                  ))}
+                  ) : (
+                    filteredHistory.map((call) => (
+                      <TableRow key={call.callSid}>
+                        <TableCell>{new Date(call.startTime).toLocaleTimeString()}</TableCell>
+                        <TableCell className="font-mono">{formatPhoneNumber(call.from)}</TableCell>
+                        <TableCell>{getDepartmentBadge(call.department)}</TableCell>
+                        <TableCell>{formatDuration(call.duration || 0)}</TableCell>
+                        <TableCell>{getStatusBadge(call.status)}</TableCell>
+                        <TableCell>
+                          <Button variant="ghost" size="sm" onClick={() => viewTranscript(call)}>
+                            <MessageSquare className="w-4 h-4" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
                 </TableBody>
               </Table>
             </CardContent>
           </Card>
         </TabsContent>
 
-        {/* Analytics Tab */}
+        {/* Analytics */}
         <TabsContent value="analytics" className="space-y-4">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>Daily Call Volume</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="h-64 bg-muted/50 rounded-lg flex items-end justify-around p-4">
-                  {dailyStats.map((day, idx) => (
-                    <div key={idx} className="flex flex-col items-center gap-2">
-                      <div 
-                        className="w-12 bg-blue-500 rounded-t transition-all"
-                        style={{ height: `${(day.calls / 40) * 200}px` }}
-                      />
-                      <span className="text-xs text-muted-foreground">
-                        {new Date(day.date).toLocaleDateString('en-US', { weekday: 'short' })}
-                      </span>
-                      <span className="text-xs font-medium">{day.calls}</span>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Call Duration Trends</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="h-64 bg-muted/50 rounded-lg flex items-end justify-around p-4">
-                  {dailyStats.map((day, idx) => (
-                    <div key={idx} className="flex flex-col items-center gap-2">
-                      <div 
-                        className="w-12 bg-amber-500 rounded-t transition-all"
-                        style={{ height: `${(day.avgDuration / 250) * 200}px` }}
-                      />
-                      <span className="text-xs text-muted-foreground">
-                        {new Date(day.date).toLocaleDateString('en-US', { weekday: 'short' })}
-                      </span>
-                      <span className="text-xs font-medium">{day.avgDuration}s</span>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <Card>
               <CardHeader>
@@ -721,42 +594,17 @@ export default function VoiceDashboard() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm">Sales</span>
-                    <div className="flex items-center gap-2">
-                      <div className="w-24 h-2 bg-muted rounded-full overflow-hidden">
-                        <div className="h-full bg-green-500" style={{ width: '45%' }} />
+                  {distribution.departments.map((d) => (
+                    <div key={d.name} className="flex items-center justify-between">
+                      <span className="text-sm">{d.name}</span>
+                      <div className="flex items-center gap-2">
+                        <div className="w-24 h-2 bg-muted rounded-full overflow-hidden">
+                          <div className="h-full bg-blue-500" style={{ width: `${d.pct}%` }} />
+                        </div>
+                        <span className="text-sm text-muted-foreground">{d.pct}%</span>
                       </div>
-                      <span className="text-sm text-muted-foreground">45%</span>
                     </div>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm">Support</span>
-                    <div className="flex items-center gap-2">
-                      <div className="w-24 h-2 bg-muted rounded-full overflow-hidden">
-                        <div className="h-full bg-blue-500" style={{ width: '30%' }} />
-                      </div>
-                      <span className="text-sm text-muted-foreground">30%</span>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm">Finance</span>
-                    <div className="flex items-center gap-2">
-                      <div className="w-24 h-2 bg-muted rounded-full overflow-hidden">
-                        <div className="h-full bg-amber-500" style={{ width: '15%' }} />
-                      </div>
-                      <span className="text-sm text-muted-foreground">15%</span>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm">HR</span>
-                    <div className="flex items-center gap-2">
-                      <div className="w-24 h-2 bg-muted rounded-full overflow-hidden">
-                        <div className="h-full bg-pink-500" style={{ width: '10%' }} />
-                      </div>
-                      <span className="text-sm text-muted-foreground">10%</span>
-                    </div>
-                  </div>
+                  ))}
                 </div>
               </CardContent>
             </Card>
@@ -767,22 +615,12 @@ export default function VoiceDashboard() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm">English</span>
-                    <span className="text-sm font-medium">68%</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm">Chinese</span>
-                    <span className="text-sm font-medium">18%</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm">Tamil</span>
-                    <span className="text-sm font-medium">8%</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm">Others</span>
-                    <span className="text-sm font-medium">6%</span>
-                  </div>
+                  {distribution.languages.map((l) => (
+                    <div key={l.name} className="flex items-center justify-between">
+                      <span className="text-sm">{l.name}</span>
+                      <span className="text-sm font-medium">{l.pct}%</span>
+                    </div>
+                  ))}
                 </div>
               </CardContent>
             </Card>
@@ -793,181 +631,86 @@ export default function VoiceDashboard() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm flex items-center gap-2">
-                      <CheckCircle className="w-4 h-4 text-green-500" />
-                      Resolved
-                    </span>
-                    <span className="text-sm font-medium">72%</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm flex items-center gap-2">
-                      <PhoneForwarded className="w-4 h-4 text-purple-500" />
-                      Transferred
-                    </span>
-                    <span className="text-sm font-medium">18%</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm flex items-center gap-2">
-                      <Voicemail className="w-4 h-4 text-amber-500" />
-                      Voicemail
-                    </span>
-                    <span className="text-sm font-medium">7%</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm flex items-center gap-2">
-                      <XCircle className="w-4 h-4 text-red-500" />
-                      Abandoned
-                    </span>
-                    <span className="text-sm font-medium">3%</span>
-                  </div>
+                  {distribution.outcomes.map((o) => (
+                    <div key={o.name} className="flex items-center justify-between">
+                      <span className="text-sm">{o.name}</span>
+                      <span className="text-sm font-medium">{o.pct}%</span>
+                    </div>
+                  ))}
                 </div>
               </CardContent>
             </Card>
           </div>
+
+          {callHistory.length === 0 && (
+            <Card>
+              <CardContent className="p-8 text-center text-muted-foreground">
+                Analytics are computed from your call log. Make or receive a call to see real numbers here.
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
-        {/* Voice Settings Tab */}
+        {/* Voice Settings */}
         <TabsContent value="settings" className="space-y-4">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>Greeting Message</CardTitle>
-                <CardDescription>
-                  Customize what callers hear when they connect
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <textarea
-                  className="w-full h-32 p-3 text-sm border rounded-md resize-none"
-                  defaultValue="Thank you for calling AI Algo, your AI-powered virtual department. I'm your AI receptionist. How may I assist you today?"
-                />
-                <div className="flex gap-2 mt-3">
-                  <Button variant="outline" size="sm">
-                    <Play className="w-4 h-4 mr-2" />
-                    Preview
-                  </Button>
-                  <Button size="sm">Save Changes</Button>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Voice Configuration</CardTitle>
-                <CardDescription>
-                  Select AI voice and language settings
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div>
-                  <label className="text-sm font-medium mb-2 block">Primary Voice</label>
-                  <select className="w-full p-2 text-sm border rounded-md">
-                    <option>Joanna (English US)</option>
-                    <option>Matthew (English US)</option>
-                    <option>Emma (English UK)</option>
-                    <option>Zhiyu (Chinese)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-sm font-medium mb-2 block">ElevenLabs Voice</label>
-                  <select className="w-full p-2 text-sm border rounded-md">
-                    <option>Adam - Professional Male</option>
-                    <option>Bella - Friendly Female</option>
-                    <option>Antoni - Warm Male</option>
-                  </select>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm">Auto-detect Language</span>
-                  <div className="w-10 h-5 bg-green-500 rounded-full relative cursor-pointer">
-                    <div className="w-4 h-4 bg-white rounded-full absolute right-0.5 top-0.5" />
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-
           <Card>
             <CardHeader>
-              <CardTitle>Department Transfer Numbers</CardTitle>
-              <CardDescription>
-                Configure phone numbers for call transfers
-              </CardDescription>
+              <CardTitle>Greeting Message</CardTitle>
+              <CardDescription>What callers hear when they connect (saved server-side)</CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="text-sm font-medium mb-2 block">Sales Team</label>
-                  <input 
-                    type="tel" 
-                    className="w-full p-2 text-sm border rounded-md"
-                    placeholder="+65 XXXX XXXX"
-                    defaultValue="+65 6123 4569"
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium mb-2 block">Support Team</label>
-                  <input 
-                    type="tel" 
-                    className="w-full p-2 text-sm border rounded-md"
-                    placeholder="+65 XXXX XXXX"
-                    defaultValue="+65 6123 4560"
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium mb-2 block">Finance</label>
-                  <input 
-                    type="tel" 
-                    className="w-full p-2 text-sm border rounded-md"
-                    placeholder="+65 XXXX XXXX"
-                    defaultValue="+65 6123 4561"
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium mb-2 block">HR Department</label>
-                  <input 
-                    type="tel" 
-                    className="w-full p-2 text-sm border rounded-md"
-                    placeholder="+65 XXXX XXXX"
-                    defaultValue="+65 6123 4562"
-                  />
-                </div>
+              <textarea
+                className="w-full h-32 p-3 text-sm border rounded-md resize-none"
+                value={greeting}
+                onChange={(e) => setGreeting(e.target.value)}
+              />
+              <div className="flex justify-end mt-3">
+                <Button size="sm" onClick={saveGreeting} disabled={greetingSaving}>
+                  {greetingSaving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
+                  Save Greeting
+                </Button>
               </div>
-              <Button className="mt-4">Save Numbers</Button>
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader>
-              <CardTitle>Call Handling Rules</CardTitle>
+              <CardTitle>Department Transfer Numbers</CardTitle>
+              <CardDescription>Configured via environment variables (read-only)</CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center justify-between p-3 bg-muted rounded-lg">
-                <div>
-                  <p className="font-medium">After Hours</p>
-                  <p className="text-sm text-muted-foreground">Route calls to voicemail outside business hours</p>
+            <CardContent>
+              {numbers.length === 0 ? (
+                <div className="p-6 text-center text-muted-foreground">
+                  No department numbers configured. Set <code>TWILIO_PHONE_NUMBER</code> and optional{' '}
+                  <code>TWILIO_*_NUMBER</code> variables in the environment.
                 </div>
-                <div className="w-10 h-5 bg-green-500 rounded-full relative cursor-pointer">
-                  <div className="w-4 h-4 bg-white rounded-full absolute right-0.5 top-0.5" />
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {numbers.map((n) => (
+                    <div key={`${n.department}-${n.number}`} className="p-3 border rounded-lg">
+                      <p className="text-sm font-medium">{n.label}</p>
+                      <p className="text-sm text-muted-foreground capitalize">{n.department}</p>
+                      <p className="font-mono text-sm mt-1">{n.number}</p>
+                    </div>
+                  ))}
                 </div>
-              </div>
-              <div className="flex items-center justify-between p-3 bg-muted rounded-lg">
-                <div>
-                  <p className="font-medium">Queue Overflow</p>
-                  <p className="text-sm text-muted-foreground">Offer callback when queue exceeds 5 calls</p>
-                </div>
-                <div className="w-10 h-5 bg-green-500 rounded-full relative cursor-pointer">
-                  <div className="w-4 h-4 bg-white rounded-full absolute right-0.5 top-0.5" />
-                </div>
-              </div>
-              <div className="flex items-center justify-between p-3 bg-muted rounded-lg">
-                <div>
-                  <p className="font-medium">Spam Filtering</p>
-                  <p className="text-sm text-muted-foreground">Automatically filter suspected spam calls</p>
-                </div>
-                <div className="w-10 h-5 bg-green-500 rounded-full relative cursor-pointer">
-                  <div className="w-4 h-4 bg-white rounded-full absolute right-0.5 top-0.5" />
-                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Voice & Routing</CardTitle>
+              <CardDescription>Managed in the server and Twilio Console</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-start gap-3 p-4 bg-accent/50 rounded-lg">
+                <Info className="w-5 h-5 text-muted-foreground shrink-0 mt-0.5" />
+                <p className="text-sm text-muted-foreground">
+                  Speech recognition uses Twilio Gather (multi-language) and the reply voice is selected automatically from
+                  the caller's detected language. After-hours, queue, and spam rules are configured in the Twilio Console
+                  for your numbers.
+                </p>
               </div>
             </CardContent>
           </Card>
@@ -990,31 +733,22 @@ export default function VoiceDashboard() {
                   </div>
                   <div>
                     <p className="text-sm text-muted-foreground">Duration</p>
-                    <p className="font-medium">{formatDuration(selectedCall.duration)}</p>
+                    <p className="font-medium">{formatDuration(selectedCall.duration || 0)}</p>
                   </div>
                   <div>
                     <p className="text-sm text-muted-foreground">Department</p>
                     <p className="font-medium capitalize">{selectedCall.department}</p>
                   </div>
                 </div>
-                <Button variant="outline" size="sm">
-                  <Download className="w-4 h-4 mr-2" />
-                  Download
-                </Button>
               </div>
-              
+
               <ScrollArea className="h-96">
                 <div className="space-y-4 p-2">
                   {selectedCall.transcript?.map((entry, idx) => (
-                    <div 
-                      key={idx} 
-                      className={`flex ${entry.speaker === 'ai' ? 'justify-start' : 'justify-end'}`}
-                    >
-                      <div 
+                    <div key={idx} className={`flex ${entry.speaker === 'ai' ? 'justify-start' : 'justify-end'}`}>
+                      <div
                         className={`max-w-[80%] p-3 rounded-lg ${
-                          entry.speaker === 'ai' 
-                            ? 'bg-blue-500/10 text-left' 
-                            : 'bg-green-500/10 text-right'
+                          entry.speaker === 'ai' ? 'bg-blue-500/10 text-left' : 'bg-green-500/10 text-right'
                         }`}
                       >
                         <p className="text-xs font-medium mb-1">

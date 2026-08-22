@@ -18,10 +18,14 @@ A comprehensive 24/7 multilingual AI phone and chat agent system for AI Algo (S)
 
 ### Dashboard
 - Real-time call monitoring with live transcripts
-- Agent logs and analytics
-- Prompt editor for customizing AI behavior
+- Agent logs and analytics (computed from real call data)
+- Prompt editor that persists custom agent prompts server-side and applies them to the live agents immediately
 - Twilio number configuration
 - Department and language statistics
+
+### Security
+- HMAC-signed session tokens (no third-party auth service required)
+- Twilio webhook signature validation (X-Twilio-Signature) so only real Twilio requests can trigger agent actions
 
 ### Integrations
 - **Twilio**: Voice calls, SMS, WhatsApp
@@ -84,12 +88,41 @@ TWILIO_AUTH_TOKEN=your_twilio_auth_token
 OPENAI_API_KEY=sk-your-openai-api-key
 DEEPGRAM_API_KEY=your_deepgram_api_key
 ELEVENLABS_API_KEY=your_elevenlabs_api_key
+
+# Dashboard login (defaults to admin/admin with a boot warning if unset)
+AUTH_USERNAME=admin
+AUTH_PASSWORD=change-me
+AUTH_SECRET=a-long-random-string-for-signing-sessions
+
+# Supabase (optional — enables real persistence for calls, tickets, leads,
+# messages, HR records and agent prompts across restarts and serverless)
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+# SUPABASE_ANON_KEY=your-anon-key   # fallback if the service key is unset
 ```
 
 5. Start development server:
 ```bash
 npm run dev
 ```
+
+### Enable Supabase persistence (recommended)
+
+By default the app keeps data in memory, so calls, tickets, leads and prompts reset when the server restarts. To persist everything in a real database:
+
+1. Create a free project at [supabase.com](https://supabase.com), then open **SQL Editor** and run [`supabase/schema.sql`](supabase/schema.sql) (safe to re-run).
+2. Copy the **Project URL** and **service_role key** from **Project Settings → API** into your environment as `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`.
+3. Restart the server — the boot log confirms `Supabase storage enabled`, and the org-wide records (call logs, tickets, leads, reception messages, HR leave/reimbursement/interview/candidate records, tasks, uploaded **documents**, and Prompt Editor prompts) now survive restarts and serverless cold starts.
+
+   > ⚠️ If you created the schema before the `documents` table was added, re-run [`supabase/schema.sql`](supabase/schema.sql) — it is idempotent (`if not exists`) and will add the missing table without touching existing data.
+
+> Without these keys the app keeps working on the in-memory store, so the preview never breaks.
+
+### Sign in
+
+The dashboard is protected. Open http://localhost:3000, sign in with `AUTH_USERNAME` / `AUTH_PASSWORD`, and the app keeps you signed in for 7 days.
+
+> ⚠️ Set `AUTH_USERNAME`, `AUTH_PASSWORD` and a strong `AUTH_SECRET` before deploying. Until you do, the app falls back to `admin` / `admin`.
 
 This starts both the frontend (port 3000) and backend (port 3001) servers.
 
@@ -169,6 +202,16 @@ vercel
 ### Config API
 - `GET /api/config` - Get configuration
 - `POST /api/config` - Update configuration
+
+### Prompts API (requires login)
+- `GET /api/prompts` - Get all agent prompts (defaults + custom overrides)
+- `GET /api/prompts/:department` - Get one department's prompt
+- `PUT /api/prompts/:department` - Save a custom system prompt / greeting
+- `DELETE /api/prompts/:department` - Reset a department to its built-in prompt
+
+### Auth API
+- `POST /api/auth/login` - Exchange username/password for a session token
+- `GET /api/auth/me` - Validate the current token
 
 ## Database Schema
 

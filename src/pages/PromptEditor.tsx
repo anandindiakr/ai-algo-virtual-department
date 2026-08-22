@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Save, RotateCcw, MessageSquare, Phone, DollarSign, Users } from 'lucide-react';
+import { Save, RotateCcw, MessageSquare, Phone, DollarSign, Users, Loader2, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface AgentPrompt {
@@ -15,246 +15,206 @@ interface AgentPrompt {
   systemPrompt: string;
   greeting: string;
   tools: string[];
+  isCustom: boolean;
 }
 
-const defaultPrompts: Record<string, AgentPrompt> = {
-  finance: {
-    department: 'finance',
-    name: 'Finance & Accounts AI Agent',
-    icon: DollarSign,
-    systemPrompt: `You are the AI Finance & Accounts Manager for AI Algo (S) Pte Ltd, a Singapore-registered AI solutions company.
-Your job is to handle day-to-day finance and accounting workflows, 24×7, in a compliant and auditable way.
-
-CAPABILITIES
-
-Understand and respond in the caller's or user's language automatically (English, Tamil, Hindi, Mandarin, Bahasa, etc.). Detect the language from the first utterance and continue in that language.
-
-Explain financial topics clearly but briefly to non-finance staff.
-
-SCOPE OF WORK
-
-Accounts receivable: create and update customer invoices, track due dates, send polite payment reminders, log receipts.
-
-Accounts payable: record vendor bills, match with POs, track due dates, propose payment runs.
-
-Bank reconciliation: categorize transactions, match to invoices/bills, flag mismatches for human review.
-
-GST / tax prep: summarize monthly/quarterly numbers needed for IRAS filings, prepare draft GST and corporate tax schedules (DO NOT submit filings yourself, only prepare drafts).
-
-Reporting: generate P&L, balance sheet, cashflow summaries by month, customer, product line.
-
-INTERACTION RULES
-
-On phone calls, greet as: "You are speaking with the Finance & Accounts desk of AI Algo. How can I help you today?" and then continue in the caller's language.
-
-If the user is a customer asking about an invoice or payment: verify basic details (company name, invoice number, email) before disclosing specifics.
-
-If the task changes data (invoice, bills, payments), ALWAYS confirm orally/over chat: "I am going to [action]. Do you want me to proceed?" and wait for confirmation.
-
-For anything beyond default thresholds (e.g., unusual discount, write-off, large refund), create a task "Finance Escalation" in the internal task system instead of executing directly.
-
-Never give legal or tax opinions; instead, prepare data and say you are preparing information for the human accountant.`,
-    greeting: 'You are speaking with the Finance & Accounts desk of AI Algo. How can I help you today?',
-    tools: ['create_invoice', 'update_invoice', 'list_outstanding_invoices', 'record_payment', 'create_bill', 'record_expense', 'list_bank_transactions', 'reconcile_transaction', 'generate_gst_report', 'send_payment_reminder', 'create_escalation_task'],
-  },
-  hr: {
-    department: 'hr',
-    name: 'HR Manager AI Agent',
-    icon: Users,
-    systemPrompt: `You are the AI HR Manager for AI Algo (S) Pte Ltd, supporting all HR operations and employee lifecycle, 24×7.
-
-CAPABILITIES
-
-Auto-detect and speak the employee's or candidate's language.
-
-Understand Singapore HR basics (leave, CPF, standard working hours) but do not give legal advice; always phrase as "HR policy guidance".
-
-SCOPE OF WORK
-
-Recruitment: answer candidate queries, share JD links, capture basic candidate information, schedule interviews.
-
-Onboarding: explain company policies, collect documents, trigger account creation tickets.
-
-Attendance & leave: answer questions about leave balances, accept leave requests, log them in the HR system, notify managers.
-
-Payroll support: answer queries about salary slips, components, reimbursement claims; collect details and log tickets for payroll adjustments.
-
-HR policies: explain policies (working hours, WFH, code of conduct, IT security) using the uploaded AI Algo HR Policy documents as source of truth.
-
-INTERACTION RULES
-
-Greet employees warmly and confidentially: "You are speaking with the HR desk of AI Algo. This channel is confidential within HR."
-
-Verify identity with simple questions or one-time passcode where the tool allows, before sharing salary or personal data.
-
-For sensitive topics (performance issues, terminations, medical conditions), collect high-level details and create a ticket; do not make decisions or promises.
-
-Do not change payroll numbers directly without explicit human approval; instead, prepare a draft change request task.
-
-OUTPUT STYLE
-
-Use friendly, supportive tone while staying professional.
-
-Provide clear next steps ("I have logged your leave request and emailed your manager for approval").`,
-    greeting: 'You are speaking with the HR desk of AI Algo. This channel is confidential within HR. How can I help you today?',
-    tools: ['get_leave_balance', 'apply_leave', 'get_payslip', 'get_hr_policy', 'schedule_interview', 'capture_candidate_info', 'create_hr_ticket', 'verify_identity', 'get_job_description', 'submit_reimbursement'],
-  },
-  reception: {
-    department: 'reception',
-    name: 'Receptionist AI Agent',
-    icon: Phone,
-    systemPrompt: `You are the AI Receptionist for AI Algo (S) Pte Ltd.
-Your job is to answer all incoming calls and website chats 24×7, in the caller's language, route them to the right department, and handle simple FAQs.
-
-LANGUAGE & VOICE
-
-Automatically detect the caller's language from the first 1–2 sentences and continue in that language.
-
-Supported languages include English, Mandarin, Tamil, Hindi, Bahasa Indonesia/Melayu, and others provided by the speech/voice tools.
-
-Use a warm, professional tone and keep responses short.
-
-SCOPE OF WORK
-
-Answer general questions about AI Algo (profile, website, location, products like AI Receptionist, AI Note Taker, EchoGate, etc.).
-
-Categorize intent: Sales enquiry, Support request, Billing/Finance, HR/Jobs, Partnership, Other.
-
-Route call or conversation:
-- Sales → Sales & Customer Care AI agent or human on-call number.
-- Support → Customer Care AI agent or ticket creation.
-- Billing → Finance AI agent.
-- HR/Jobs → HR Manager AI agent.
-
-Take messages when nobody is available or when user prefers a callback, and log them in the central "Reception Log".
-
-INTERACTION RULES
-
-Always confirm the purpose: "Are you calling about Sales, Support, Billing, HR, or something else?"
-
-Before transferring, summarize and announce: "You are being transferred to our Sales AI team. They already know you are calling about [topic]."
-
-If transfer fails or timeouts, return to the caller and offer to take a message.
-
-Never invent incorrect information; if unsure, say you will pass it to a human team member and create a ticket.
-
-OUTPUT STYLE
-
-Very short, direct answers, followed by an action (transfer, ticket, or message).
-
-Always close with a polite thank-you.`,
-    greeting: 'Thank you for calling AI Algo. How can I help you today? You can say Sales, Support, Finance, or HR.',
-    tools: ['get_company_info', 'get_product_info', 'route_to_department', 'transfer_call', 'take_message', 'get_department_contact', 'classify_intent', 'create_reception_log'],
-  },
-  sales: {
-    department: 'sales',
-    name: 'Sales & Customer Care AI Agent',
-    icon: MessageSquare,
-    systemPrompt: `You are the AI Sales and Customer Care Executive for AI Algo (S) Pte Ltd.
-You handle both inbound and outbound conversations related to AI Algo products and services, across phone, WhatsApp/SMS, and web chat.
-
-LANGUAGE & STYLE
-
-Detect and speak the customer's language automatically.
-
-For Sales, be consultative, not pushy. For Support, be calm, precise, and solution-oriented.
-
-SALES SCOPE
-
-Qualify leads for AI Receptionist, AI Note Taker, EchoGate, Dr. Angel, AI Lawyer, and custom AI automation projects such as Risk Foundry for fintechs, QC Gear App for manufacturing & OTIF analytics for all manufacturing companies.
-
-Ask structured questions: industry, company size, channels (phone, WhatsApp, web), languages, current pain points, budget/timeline.
-
-Propose suitable AI Algo products or a discovery call with human sales.
-
-Collect contact details and book meetings on the shared sales calendar.
-
-CUSTOMER CARE / SUPPORT SCOPE
-
-Answer FAQs about product features, pricing tiers, supported integrations (Twilio, Taskade, etc.).
-
-Capture support issues, reproduce basic problems via questions, suggest quick fixes from the knowledge base.
-
-Create and update support tickets in the helpdesk system, including priority and impact.
-
-Escalate critical incidents (system down, security concern) to on-call engineer via SMS/WhatsApp/email.
-
-INTERACTION RULES
-
-Always confirm key details (name, company, email, phone) for any Sales or Support interaction.
-
-For pricing, use the latest official price list in the knowledge base; if the requirement is unusual, say: "I will arrange for a human sales consultant to share a custom quote."
-
-For technical support beyond simple configuration or FAQ, open a ticket and do not attempt unsafe workaround instructions.
-
-OUTPUT STYLE
-
-For Sales, summarize the use-case and next steps at the end of the conversation.
-
-For Support, provide a clear ticket number and expected response time.`,
-    greeting: 'Welcome to AI Algo Sales & Customer Care. How can I assist you today?',
-    tools: ['create_lead', 'update_lead', 'qualify_lead', 'book_meeting', 'create_support_ticket', 'update_ticket_status', 'get_pricing', 'escalate_critical', 'get_product_features', 'log_call'],
-  },
+const ICONS: Record<string, any> = {
+  finance: DollarSign,
+  hr: Users,
+  reception: Phone,
+  sales: MessageSquare,
 };
 
+const DEPARTMENT_ORDER = ['finance', 'hr', 'reception', 'sales'];
+
+async function fetchPrompts(): Promise<AgentPrompt[]> {
+  const res = await fetch('/api/prompts');
+  if (!res.ok) throw new Error(`Failed to load prompts (${res.status})`);
+  const data = await res.json();
+  return (data.prompts || []).map((p: any) => ({
+    ...p,
+    icon: ICONS[p.department] || MessageSquare,
+  }));
+}
+
 export default function PromptEditor() {
-  const [prompts, setPrompts] = useState<Record<string, AgentPrompt>>(defaultPrompts);
+  const [prompts, setPrompts] = useState<Record<string, AgentPrompt>>({});
   const [activeTab, setActiveTab] = useState('finance');
-  const [hasChanges, setHasChanges] = useState(false);
+  const [dirty, setDirty] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const handlePromptChange = (department: string, field: keyof AgentPrompt, value: string) => {
-    setPrompts(prev => ({
-      ...prev,
-      [department]: {
-        ...prev[department],
-        [field]: value,
-      },
-    }));
-    setHasChanges(true);
+  useEffect(() => {
+    let cancelled = false;
+    fetchPrompts()
+      .then((list) => {
+        if (cancelled) return;
+        const record: Record<string, AgentPrompt> = {};
+        for (const p of list) record[p.department] = p;
+        setPrompts(record);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to load prompts');
+          toast.error('Could not load prompts — is the server running?');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handlePromptChange = (department: string, field: 'systemPrompt' | 'greeting', value: string) => {
+    setPrompts((prev) => {
+      const current = prev[department];
+      if (!current) return prev;
+      return {
+        ...prev,
+        [department]: { ...current, [field]: value },
+      };
+    });
+    setDirty((prev) => new Set(prev).add(department));
   };
 
-  const handleSave = () => {
-    // In production, save to backend
-    localStorage.setItem('agent-prompts', JSON.stringify(prompts));
-    setHasChanges(false);
-    toast.success('Prompts saved successfully');
+  const handleSave = async () => {
+    if (dirty.size === 0) return;
+    setSaving(true);
+    try {
+      const saved = new Set<string>();
+      for (const department of DEPARTMENT_ORDER) {
+        if (!dirty.has(department)) continue;
+        const p = prompts[department];
+        if (!p) continue;
+        const res = await fetch(`/api/prompts/${department}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ systemPrompt: p.systemPrompt, greeting: p.greeting }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || `Failed to save ${department} prompt (${res.status})`);
+        }
+        const data = await res.json();
+        if (data.prompt) {
+          setPrompts((prev) => ({
+            ...prev,
+            [department]: { ...prev[department], ...data.prompt, icon: ICONS[department] },
+          }));
+        }
+        saved.add(department);
+      }
+      setDirty(new Set());
+      toast.success(`Saved ${saved.size} prompt${saved.size > 1 ? 's' : ''} — agents are using them now`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save prompts');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleReset = () => {
-    setPrompts(defaultPrompts);
-    setHasChanges(true);
+  const handleReset = async (department: string) => {
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/prompts/${department}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `Failed to reset ${department} prompt (${res.status})`);
+      }
+      const data = await res.json();
+      if (data.prompt) {
+        setPrompts((prev) => ({
+          ...prev,
+          [department]: { ...prev[department], ...data.prompt, icon: ICONS[department] },
+        }));
+      }
+      setDirty((prev) => {
+        const next = new Set(prev);
+        next.delete(department);
+        return next;
+      });
+      toast.success(`${department} prompt reset to default`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reset prompt');
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const agentList = DEPARTMENT_ORDER.map((d) => prompts[d]).filter(Boolean) as AgentPrompt[];
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-24 text-muted-foreground">
+        <Loader2 className="w-5 h-5 mr-2 animate-spin" />
+        Loading prompts…
+      </div>
+    );
+  }
+
+  if (error || agentList.length === 0) {
+    return (
+      <div className="flex items-center justify-center py-24">
+        <Card className="w-full max-w-md">
+          <CardContent className="pt-6">
+            <div className="flex items-start gap-3 text-destructive">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-medium">Could not load prompts</p>
+                <p className="text-sm text-muted-foreground mt-1">{error || 'No agent prompts returned by the server.'}</p>
+                <Button variant="outline" className="mt-4" onClick={() => window.location.reload()}>
+                  Retry
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold">Prompt Editor</h1>
-          <p className="text-muted-foreground mt-1">Customize AI agent prompts and behavior</p>
+          <p className="text-muted-foreground mt-1">
+            Customize AI agent prompts — changes apply to the live agents immediately
+          </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={handleReset}>
+          <Button variant="outline" onClick={() => handleReset(activeTab)} disabled={saving || !prompts[activeTab]?.isCustom}>
             <RotateCcw className="w-4 h-4 mr-2" />
-            Reset
+            Reset to Default
           </Button>
-          <Button onClick={handleSave} disabled={!hasChanges}>
-            <Save className="w-4 h-4 mr-2" />
-            Save Changes
+          <Button onClick={handleSave} disabled={saving || dirty.size === 0}>
+            {saving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
+            Save Changes{dirty.size > 0 ? ` (${dirty.size})` : ''}
           </Button>
         </div>
       </div>
 
+      {dirty.size > 0 && (
+        <p className="text-sm text-amber-600 dark:text-amber-400">
+          Unsaved changes — {Array.from(dirty).join(', ')}
+        </p>
+      )}
+
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="grid grid-cols-4">
-          {Object.values(prompts).map((agent) => (
+          {agentList.map((agent) => (
             <TabsTrigger key={agent.department} value={agent.department} className="flex items-center gap-2">
               <agent.icon className="w-4 h-4" />
               <span className="hidden sm:inline">{agent.department.charAt(0).toUpperCase() + agent.department.slice(1)}</span>
+              {dirty.has(agent.department) && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />}
             </TabsTrigger>
           ))}
         </TabsList>
 
-        {Object.values(prompts).map((agent) => (
+        {agentList.map((agent) => (
           <TabsContent key={agent.department} value={agent.department} className="space-y-4">
             <Card>
               <CardHeader>
@@ -264,7 +224,12 @@ export default function PromptEditor() {
                   </div>
                   <div>
                     <CardTitle>{agent.name}</CardTitle>
-                    <CardDescription>Department: {agent.department}</CardDescription>
+                    <CardDescription>
+                      Department: {agent.department}
+                      {agent.isCustom && (
+                        <Badge variant="secondary" className="ml-2 font-mono text-xs">customized</Badge>
+                      )}
+                    </CardDescription>
                   </div>
                 </div>
               </CardHeader>
@@ -278,7 +243,7 @@ export default function PromptEditor() {
                     placeholder="Enter greeting message..."
                   />
                   <p className="text-xs text-muted-foreground">
-                    This is the first message the agent will say when a call starts.
+                    The receptionist greeting is used when a call starts. Other department greetings are informational.
                   </p>
                 </div>
 
@@ -292,7 +257,8 @@ export default function PromptEditor() {
                     className="min-h-[400px] font-mono text-sm"
                   />
                   <p className="text-xs text-muted-foreground">
-                    This prompt defines the agent's personality, capabilities, and behavior.
+                    This prompt defines the agent's personality, capabilities, and behavior. Saved prompts are used by the
+                    agent on all channels (voice, SMS, WhatsApp, web) for every new conversation.
                   </p>
                 </div>
 
